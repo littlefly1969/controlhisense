@@ -51,7 +51,7 @@ sempre dal discovery della libreria.
 Scansione LAN per trovare moduli con porta `8888`:
 
 ```bash
-python3 ac_discovery.py --network 192.168.1.0/24 --ports 8888 --no-vendors --json report.json
+python3 ac_discovery.py --network 192.168.1.0/24 --ports 8888 --json report.json
 ```
 
 Scansione piu' ampia, inclusa lista Wi-Fi:
@@ -478,11 +478,68 @@ Se in produzione vedi "divergent branches" dopo un force-push, NON fare merge o
 rebase (rimetterebbero i vecchi commit): lancia `./deploy.sh` (o
 `git fetch origin && git reset --hard origin/main`).
 
+## Shelly (sezione "Casa" della webapp)
+
+Il server comanda anche gli Shelly di casa, **in locale** via HTTP (niente cloud):
+
+- Gen1: Shelly 1/1PM, Shelly 2.5 in modalita' relay (2 canali) o roller
+  (tapparella), Dimmer, Plug, ecc.;
+- Gen2+ (Plus/Pro/Mini): relay, tapparelle e luci, solo se senza password.
+
+Alla prima partenza, se non conosce ancora nessuno Shelly, il server scansiona
+la rete (`shelly.network`, default `192.168.1.0/24`) chiamando `/shelly` su ogni
+IP. La scansione si puo' rilanciare dalla webapp in modalita' **Avanzata**
+("Cerca Shelly in rete"): aggiorna gli IP cambiati e aggiunge i nuovi.
+
+Ogni canale (un relay, una tapparella, una luce) compare come scheda. Con
+l'ingranaggio si impostano **nome**, **stanza** e **funzione** (luce, presa,
+tapparella, caldaia, riscaldamento, acqua calda, pompa, irrigazione,
+ventilazione, cancello, altro), si puo' nascondere e si aggiungono **timer**
+giornalieri (accendi/spegni o apri/chiudi). Per caldaia, riscaldamento, acqua
+calda e pompa la webapp chiede conferma prima di spegnere.
+
+Queste impostazioni sono salvate in `shelly.json` (ignorato da Git) e l'id di
+ogni canale usa il MAC, quindi restano valide anche se cambia l'IP. Consigliate
+comunque le prenotazioni DHCP.
+
+Opzioni in `config.json`:
+
+```json
+"shelly": {
+  "enabled": true,
+  "network": "192.168.1.0/24",
+  "hosts": [],
+  "username": "admin",
+  "password": "",
+  "poll_seconds": 30
+}
+```
+
+`password` serve solo se hai attivato la protezione sugli Shelly (Gen1, Basic).
+Lo stato viene letto ogni `poll_seconds` secondi, separato dal polling lento dei
+condizionatori.
+
+Endpoint:
+
+- `GET /api/shelly` (con `?refresh=1&id=<canale>` per rileggere subito);
+- `POST /api/shelly/command` con `{"id", "action", "value"}`; azioni `on`,
+  `off`, `toggle`, `brightness` (luci), `open`, `close`, `stop`, `position`
+  (tapparelle);
+- `PUT /api/shelly` con `{"id", "name", "location", "function", "hidden"}`;
+- `POST /api/shelly/discover`;
+- `DELETE /api/shelly?mac=<mac>` toglie un dispositivo dall'elenco.
+
+CLI: `.venv/bin/python shelly_control.py discover | list | cmd <id> <azione> [valore]`.
+
 ## Altri dispositivi rilevati
 
 Durante le scansioni possono apparire altri dispositivi non Hisense sulla LAN,
 per esempio moduli Shelly (server `Mongoose`) o moduli ST/Ariston (`ST SPWF01S`).
 Riconoscili dal titolo HTTP o dal vendor e non usarli per il controllo Hisense.
+
+La scansione non cerca piu' il produttore dei MAC online di default (inviava i
+MAC a `api.macvendors.com`). Per riattivarla: `"scan": {"vendor_lookup": true}`
+in `config.json`, oppure `ac_discovery.py --vendors` da riga di comando.
 
 ## File principali
 
@@ -493,6 +550,8 @@ Riconoscili dal titolo HTTP o dal vendor e non usarli per il controllo Hisense.
 - `app_config.py`: caricamento `config.json` e fallback di default.
 - `config.example.json`: esempio configurazione dispositivi/password.
 - `server.py`: backend HTTP con autenticazione, polling, timer e API.
+- `shelly_control.py`: scansione, stato e comandi Shelly in LAN.
+- `shelly.json`: nomi/funzioni/stanze dei canali Shelly (generato, ignorato da Git).
 - `deploy.sh`: aggiornamento sicuro del clone a `origin/main` (anche dopo force-push).
 - `webapp/`: PWA installabile su telefono.
 - `timers.json`: timer server-side persistenti.

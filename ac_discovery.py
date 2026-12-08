@@ -202,11 +202,13 @@ def main() -> int:
     parser.add_argument("--ports", default=",".join(map(str, DEFAULT_PORTS)))
     parser.add_argument("--json", default="")
     parser.add_argument("--wifi", action="store_true")
-    parser.add_argument("--no-vendors", action="store_true")
+    # Il lookup produttore invia i MAC a api.macvendors.com: solo su richiesta.
+    parser.add_argument("--vendors", action="store_true", help="cerca il produttore dei MAC online")
+    parser.add_argument("--no-vendors", action="store_true", help="(default) nessun lookup online")
     args = parser.parse_args()
 
     ports = [int(port.strip()) for port in args.ports.split(",") if port.strip()]
-    report = discover(args.network, ports, include_vendors=not args.no_vendors)
+    report = discover(args.network, ports, include_vendors=args.vendors and not args.no_vendors)
     if args.wifi:
         report["wifi"] = wifi_scan()
 

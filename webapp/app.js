@@ -6,6 +6,9 @@
 let devices = [];
 let commandGroups = [];
 let timers = [];
+let shelly = null;            // {channels, functions, last_poll, last_discovery}
+let shellyFilter = localStorage.getItem('shellyFilter') || 'all';
+let shellyEditing = '';       // id del canale con il pannello impostazioni aperto
 let selectedHost = localStorage.getItem('selectedHost') || '';
 let uiMode = localStorage.getItem('uiMode') || 'user';
 
@@ -31,6 +34,16 @@ const ICONS = {
   swapH: '<path d="M4 7h16M20 7l-3-3M20 7l-3 3M4 17h16M4 17l3-3M4 17l3 3"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  bulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/>',
+  plug: '<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0V7zM12 17v5"/>',
+  blinds: '<path d="M4 3h16M5 3v16M19 3v16M5 7h14M5 11h14M5 15h14M12 19v2"/>',
+  boiler: '<rect x="6" y="2" width="12" height="16" rx="2"/><path d="M9 22v-4M15 22v-4M12 6c1.5 1.6 2 2.6 2 3.6a2 2 0 0 1-4 0c0-1 .5-2 2-3.6z"/>',
+  pump: '<circle cx="12" cy="12" r="7"/><path d="M12 5v14M5 12h14M2 12h3M19 12h3"/>',
+  gate: '<path d="M3 21V5M21 21V5M3 9h18M3 15h18M8 9v6M13 9v6M18 9v6"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  up: '<path d="M6 15l6-6 6 6"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
 };
 
 function icon(name, cls = '') {
@@ -138,8 +151,12 @@ function rawStatusLabel(value) {
    Caricamento stato
    --------------------------------------------------------------------------- */
 async function loadState() {
-  const res = await request('/api/status');
-  applyState(await res.json());
+  try {
+    const res = await request('/api/status');
+    applyState(await res.json());
+  } catch (err) {
+    if (!$('status').textContent.includes('...')) $('status').textContent = 'Server non raggiungibile';
+  }
 }
 
 // Forza la lettura SOLO del condizionatore selezionato.
@@ -171,6 +188,8 @@ function applyState(state) {
   renderDeviceRail();
   renderDeviceDetail();
   renderTimers();
+  shelly = state.shelly || null;
+  renderShelly();
 
   const online = devices.filter(d => d.status && d.status.ok).length;
   if (!$('status').textContent.includes('...')) {
@@ -353,7 +372,8 @@ function renderCommandGroups(host) {
 
 function renderTimers() {
   const device = selectedDevice();
-  const visible = device ? timers.filter(t => t.host === device.ip) : timers;
+  const acTimers = timers.filter(t => !t.shelly);
+  const visible = device ? acTimers.filter(t => t.host === device.ip) : acTimers;
   const box = $('timers');
   if (!visible.length) {
     box.innerHTML = '<div class="empty">Nessun timer per questo condizionatore.</div>';
@@ -430,7 +450,12 @@ async function createTimer(event) {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload),
     });
-    $('result').textContent = JSON.stringify(await res.json(), null, 2);
+    const body = await res.json();
+    $('result').textContent = JSON.stringify(body, null, 2);
+    if (!res.ok) {
+      $('status').textContent = `Timer: ${body.error || 'errore'}`;
+      return;
+    }
     form.reset();
     await loadState();
   } catch (err) { /* gestito da request */ }
@@ -439,18 +464,25 @@ async function createTimer(event) {
 async function toggleTimer(id, enabled) {
   const timer = timers.find(t => t.id === id);
   if (!timer) return;
-  const res = await request('/api/timers', {
-    method: 'PUT',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({...timer, enabled}),
-  });
-  $('result').textContent = JSON.stringify(await res.json(), null, 2);
+  try {
+    const res = await request('/api/timers', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({...timer, enabled}),
+    });
+    const body = await res.json();
+    $('result').textContent = JSON.stringify(body, null, 2);
+    if (!res.ok) $('status').textContent = `Timer: ${body.error || 'errore'}`;
+  } catch (err) { /* gestito da request */ }
   await loadState();
 }
 
 async function deleteTimer(id) {
-  const res = await request(`/api/timers?id=${encodeURIComponent(id)}`, {method: 'DELETE'});
-  $('result').textContent = JSON.stringify(await res.json(), null, 2);
+  if (!confirm('Eliminare questo timer?')) return;
+  try {
+    const res = await request(`/api/timers?id=${encodeURIComponent(id)}`, {method: 'DELETE'});
+    $('result').textContent = JSON.stringify(await res.json(), null, 2);
+  } catch (err) { /* gestito da request */ }
   await loadState();
 }
 
@@ -495,8 +527,294 @@ async function syncTime() {
 }
 
 async function logout() {
-  await request('/api/logout', {method: 'POST'});
+  await request('/api/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
   location.href = '/login';
+}
+
+/* ---------------------------------------------------------------------------
+   Shelly (luci, prese, tapparelle, caldaia...) — controllo locale in LAN
+   --------------------------------------------------------------------------- */
+const FUNCTION_ICONS = {
+  luce: 'bulb', presa: 'plug', tapparella: 'blinds', caldaia: 'boiler', riscaldamento: 'flame',
+  acqua_calda: 'drop', pompa: 'pump', irrigazione: 'drop', ventilazione: 'wind', cancello: 'gate', altro: 'power',
+};
+const SHELLY_TIMER_COMMANDS = {
+  relay: [['on', 'Accendi'], ['off', 'Spegni']],
+  light: [['on', 'Accendi'], ['off', 'Spegni']],
+  roller: [['open', 'Apri'], ['close', 'Chiudi']],
+};
+const SHELLY_ACTION_LABELS = {on: 'Accendi', off: 'Spegni', open: 'Apri', close: 'Chiudi', stop: 'Stop', toggle: 'Inverti'};
+
+function shellyChannels() {
+  return shelly?.channels || [];
+}
+
+function shellyById(id) {
+  return shellyChannels().find(c => c.id === id);
+}
+
+function shellyIsOn(ch) {
+  const st = ch.status || {};
+  if (ch.kind === 'roller') return st.state === 'open' || st.state === 'close' || (st.position ?? 0) > 0;
+  return !!st.on;
+}
+
+function rollerLabel(st) {
+  if (!st) return '–';
+  if (st.state === 'open') return 'In apertura';
+  if (st.state === 'close') return 'In chiusura';
+  if (typeof st.position === 'number' && st.positioning !== false) {
+    if (st.position >= 100) return 'Aperta';
+    if (st.position <= 0) return 'Chiusa';
+    return `Aperta al ${st.position}%`;
+  }
+  return 'Ferma';
+}
+
+function renderShellyFilters(visible) {
+  const used = [...new Set(visible.map(c => c.function))];
+  if (shellyFilter !== 'all' && !used.includes(shellyFilter)) shellyFilter = 'all';
+  const fnLabel = key => (shelly.functions || []).find(f => f.key === key)?.label || key;
+  const chips = [['all', 'Tutti'], ...used.map(k => [k, fnLabel(k)])];
+  $('shellyFilters').hidden = used.length < 2;
+  $('shellyFilters').innerHTML = chips.map(([key, label]) => `
+    <button type="button" class="${shellyFilter === key ? 'active' : ''}" onclick="setShellyFilter('${esc(key)}')">${esc(label)}</button>`).join('');
+}
+
+function setShellyFilter(key) {
+  shellyFilter = key;
+  localStorage.setItem('shellyFilter', key);
+  renderShelly(true);
+}
+
+function renderShelly(force = false) {
+  $('shellyBlock').hidden = !shelly;
+  if (!shelly) return;
+  // Non ridisegnare mentre si modifica un canale: si perderebbe quanto digitato.
+  if (shellyEditing && !force) return;
+  const showHidden = $('shellyShowHidden').checked;
+  const all = shellyChannels();
+  const visible = all.filter(c => showHidden || !c.hidden);
+  const online = all.filter(c => c.status?.online).length;
+  $('shellyCount').textContent = all.length ? `${online}/${all.length} online` : '';
+  renderShellyFilters(visible);
+  const list = visible.filter(c => shellyFilter === 'all' || c.function === shellyFilter);
+  if (!all.length) {
+    $('shellyList').innerHTML = `
+      <div class="empty">Nessuno Shelly registrato.
+        <button class="btn" type="button" onclick="discoverShelly()">Cerca Shelly in rete</button>
+      </div>`;
+    return;
+  }
+  $('shellyList').innerHTML = list.map(renderShellyCard).join('') || '<div class="empty">Nessun dispositivo con questo filtro.</div>';
+}
+
+function renderShellyCard(ch) {
+  const st = ch.status || {};
+  const id = esc(ch.id);
+  const online = !!st.online;
+  const on = shellyIsOn(ch);
+  const power = typeof st.power_w === 'number' ? `${st.power_w.toFixed(st.power_w < 10 ? 1 : 0)} W` : '';
+  let stateText = !ch.status ? 'In attesa' : !online ? (st.error || 'Offline') : ch.kind === 'roller' ? rollerLabel(st) : (on ? 'Acceso' : 'Spento');
+  if (online && ch.kind === 'light' && on && typeof st.brightness === 'number') stateText += ` · ${st.brightness}%`;
+  let controls = '';
+  if (ch.kind === 'roller') {
+    const pos = typeof st.position === 'number' ? st.position : 0;
+    controls = `
+      <div class="seg shelly-roller">
+        <button type="button" ${online ? '' : 'disabled'} onclick="shellyCmd('${id}', 'open')">${icon('up')}<span>Apri</span></button>
+        <button type="button" ${online ? '' : 'disabled'} onclick="shellyCmd('${id}', 'stop')">${icon('stop')}<span>Stop</span></button>
+        <button type="button" ${online ? '' : 'disabled'} onclick="shellyCmd('${id}', 'close')">${icon('down')}<span>Chiudi</span></button>
+      </div>
+      ${st.positioning ? `
+      <label class="shelly-range">Posizione <b id="pos-${id}">${pos}%</b>
+        <input type="range" min="0" max="100" step="5" value="${pos}" ${online ? '' : 'disabled'}
+          oninput="$('pos-${id}').textContent = this.value + '%'" onchange="shellyCmd('${id}', 'position', this.value)">
+      </label>` : ''}`;
+  } else {
+    controls = `
+      <button class="power-toggle ${on ? 'is-on' : ''}" type="button" ${online ? '' : 'disabled'}
+        onclick="shellyCmd('${id}', '${on ? 'off' : 'on'}')">${icon('power')}<span>${on ? 'Spegni' : 'Accendi'}</span></button>
+      ${ch.kind === 'light' ? `
+      <label class="shelly-range">Luminosità <b id="bri-${id}">${st.brightness ?? '–'}%</b>
+        <input type="range" min="1" max="100" step="1" value="${st.brightness ?? 50}" ${online ? '' : 'disabled'}
+          oninput="$('bri-${id}').textContent = this.value + '%'" onchange="shellyCmd('${id}', 'brightness', this.value)">
+      </label>` : ''}`;
+  }
+  return `
+    <article class="shelly-card${online ? '' : ' is-offline'}${on ? ' is-on' : ''}${ch.hidden ? ' is-hidden' : ''}" data-function="${esc(ch.function)}">
+      <div class="shelly-head">
+        <span class="shelly-icon">${icon(FUNCTION_ICONS[ch.function] || 'power')}</span>
+        <div class="shelly-title">
+          <strong>${esc(ch.name)}</strong>
+          <small>${esc([ch.location, ch.function_label].filter(Boolean).join(' · '))}</small>
+        </div>
+        <button class="icon-btn" type="button" title="Impostazioni" onclick="toggleShellyEditor('${id}')">${icon('gear')}</button>
+      </div>
+      <div class="shelly-state"><span class="chip-dot ${!online ? 'err' : on ? 'on' : 'off'}"></span>${esc(stateText)}${power ? `<span class="muted"> · ${power}</span>` : ''}${st.overpower ? '<span class="pill err">Sovraccarico</span>' : ''}</div>
+      ${controls}
+      ${shellyEditing === ch.id ? renderShellyEditor(ch) : ''}
+    </article>`;
+}
+
+function renderShellyEditor(ch) {
+  const id = esc(ch.id);
+  const st = ch.status || {};
+  const fnOptions = (shelly.functions || []).map(f =>
+    `<option value="${esc(f.key)}" ${f.key === ch.function ? 'selected' : ''}>${esc(f.label)}</option>`).join('');
+  const chTimers = timers.filter(t => t.shelly === ch.id);
+  const cmds = SHELLY_TIMER_COMMANDS[ch.kind] || [];
+  return `
+    <form class="shelly-editor" onsubmit="saveShelly(event, '${id}')">
+      <label>Nome<input name="name" type="text" maxlength="60" required value="${esc(ch.name)}"></label>
+      <label>Stanza<input name="location" type="text" maxlength="60" value="${esc(ch.location)}" placeholder="es. Cucina"></label>
+      <label>Funzione<select name="function">${fnOptions}</select></label>
+      <label class="check"><input name="hidden" type="checkbox" ${ch.hidden ? 'checked' : ''}> Nascondi dalla schermata</label>
+      <div class="shelly-editor-actions">
+        <button class="btn primary" type="submit">Salva</button>
+        <button class="btn" type="button" onclick="toggleShellyEditor('${id}')">Chiudi</button>
+      </div>
+    </form>
+    <div class="shelly-timers">
+      <div class="block-head"><h3>Timer</h3></div>
+      ${chTimers.map(t => `
+        <div class="timer-card">
+          <div class="row">
+            <span class="when">${esc(SHELLY_ACTION_LABELS[t.command] || t.command)} · ${esc(t.at)}</span>
+            <span class="pill ${t.enabled ? 'on' : 'off'}">${t.enabled ? 'Attivo' : 'In pausa'}</span>
+          </div>
+          <div class="meta">Stato: ${timerRuntimeLabel(t.runtime)}</div>
+          ${t.last_result && t.last_result.ok === false ? `<div class="timer-error">${esc(t.last_result.error || 'comando non riuscito')}</div>` : ''}
+          <div class="actions">
+            <button class="btn" type="button" onclick="toggleTimer('${esc(t.id)}', ${t.enabled ? 'false' : 'true'})">${t.enabled ? 'Disattiva' : 'Attiva'}</button>
+            <button class="danger" type="button" onclick="deleteTimer('${esc(t.id)}')">Elimina</button>
+          </div>
+        </div>`).join('') || '<div class="muted">Nessun timer.</div>'}
+      <form class="timer-form" onsubmit="createShellyTimer(event, '${id}')">
+        <select name="command" aria-label="Azione">${cmds.map(([c, l]) => `<option value="${c}">${l}</option>`).join('')}</select>
+        <input name="at" type="time" required aria-label="Ora">
+        <button class="full" type="submit">Aggiungi timer</button>
+      </form>
+    </div>
+    <div class="advanced-only muted shelly-meta">
+      ${esc(ch.model)} · Gen${esc(ch.gen)} · <code>${esc(ch.ip)}</code> · <code>${esc(ch.mac)}</code>${ch.fw ? ` · fw ${esc(ch.fw)}` : ''}
+      ${typeof st.rssi === 'number' ? ` · Wi-Fi ${st.rssi} dBm` : ''}${typeof st.temperature === 'number' ? ` · ${st.temperature.toFixed(0)} °C` : ''}
+      · <a href="http://${esc(ch.ip)}/" target="_blank" rel="noopener">pagina del dispositivo</a>
+      · <button class="linklike" type="button" onclick="forgetShelly('${esc(ch.mac)}', '${esc(ch.model)}')">dimentica</button>
+    </div>`;
+}
+
+function toggleShellyEditor(id) {
+  shellyEditing = shellyEditing === id ? '' : id;
+  renderShelly(true);
+}
+
+async function shellyCmd(id, action, value) {
+  const ch = shellyById(id);
+  const label = ch?.name || id;
+  if (ch?.critical && ['off', 'close'].includes(action)
+      && !confirm(`${label} è impostato come "${ch.function_label}". Vuoi davvero: ${SHELLY_ACTION_LABELS[action] || action}?`)) {
+    return;
+  }
+  setBusy(true);
+  $('status').textContent = `${label}: invio...`;
+  try {
+    const res = await request('/api/shelly/command', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id, action, value}),
+    });
+    const body = await res.json();
+    $('result').textContent = JSON.stringify(body, null, 2);
+    $('status').textContent = res.ok && body.ok ? `${label}: fatto` : `${label}: ${body.error || 'errore'}`;
+  } catch (err) {
+    $('status').textContent = `${label}: errore`;
+  } finally {
+    setBusy(false);
+    await loadState();
+    // Le tapparelle si muovono per qualche secondo: rileggi dopo.
+    if (ch?.kind === 'roller') window.setTimeout(() => refreshShelly(id), 4000);
+  }
+}
+
+async function refreshShelly(id) {
+  try {
+    await request(`/api/shelly?refresh=1&id=${encodeURIComponent(id)}`);
+  } catch (err) { /* ignora */ }
+  await loadState();
+}
+
+async function saveShelly(event, id) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const payload = {
+    id,
+    name: form.name.value,
+    location: form.location.value,
+    function: form.function.value,
+    hidden: form.hidden.checked,
+  };
+  try {
+    const res = await request('/api/shelly', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    $('result').textContent = JSON.stringify(body, null, 2);
+    if (!res.ok) {
+      $('status').textContent = `Salvataggio: ${body.error || 'errore'}`;
+      return;
+    }
+    $('status').textContent = `${body.name}: salvato`;
+    shellyEditing = '';
+  } catch (err) { /* gestito da request */ }
+  await loadState();
+  renderShelly(true);
+}
+
+async function createShellyTimer(event, id) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  try {
+    const res = await request('/api/timers', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({shelly: id, command: form.command.value, at: form.at.value, enabled: true, days: [0, 1, 2, 3, 4, 5, 6]}),
+    });
+    const body = await res.json();
+    $('result').textContent = JSON.stringify(body, null, 2);
+    if (!res.ok) $('status').textContent = `Timer: ${body.error || 'errore'}`;
+  } catch (err) { /* gestito da request */ }
+  await loadState();
+  renderShelly(true);
+}
+
+async function discoverShelly() {
+  setBusy(true);
+  $('status').textContent = 'Ricerca Shelly in rete...';
+  try {
+    const res = await request('/api/shelly/discover', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    const body = await res.json();
+    $('result').textContent = JSON.stringify(body, null, 2);
+    $('status').textContent = res.ok ? `Shelly trovati: ${body.found} (nuovi ${body.new})` : `Ricerca: ${body.error || 'errore'}`;
+  } catch (err) {
+    $('status').textContent = 'Ricerca Shelly non riuscita';
+  } finally {
+    setBusy(false);
+    await loadState();
+  }
+}
+
+async function forgetShelly(mac, model) {
+  if (!confirm(`Togliere ${model} (${mac}) dall'elenco? Ricomparirà alla prossima ricerca se è ancora in rete.`)) return;
+  try {
+    const res = await request(`/api/shelly?mac=${encodeURIComponent(mac)}`, {method: 'DELETE'});
+    $('result').textContent = JSON.stringify(await res.json(), null, 2);
+  } catch (err) { /* gestito da request */ }
+  shellyEditing = '';
+  await loadState();
+  renderShelly(true);
 }
 
 /* ---------------------------------------------------------------------------
@@ -520,6 +838,8 @@ $('timerForm').addEventListener('submit', createTimer);
 $('scanBtn').addEventListener('click', scan);
 $('syncTimeBtn').addEventListener('click', syncTime);
 $('logoutBtn').addEventListener('click', logout);
+$('shellyDiscoverBtn').addEventListener('click', discoverShelly);
+$('shellyShowHidden').addEventListener('change', () => renderShelly(true));
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});

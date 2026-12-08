@@ -47,6 +47,16 @@
       </form>
     </section>
 
+    <section class="block" id="shellyBlock" hidden>
+      <div class="block-head"><h2>Casa</h2><span id="shellyCount"></span></div>
+      <div class="shelly-filters" id="shellyFilters" role="tablist" aria-label="Filtra per funzione"></div>
+      <div id="shellyList" class="shelly-list"></div>
+      <div class="diag-actions advanced-only">
+        <button id="shellyDiscoverBtn" type="button">Cerca Shelly in rete</button>
+        <label class="check"><input id="shellyShowHidden" type="checkbox"> Mostra nascosti</label>
+      </div>
+    </section>
+
     <section class="block advanced-only">
       <div class="block-head"><h2>Diagnostica</h2></div>
       <div class="diag-actions">

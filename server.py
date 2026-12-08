@@ -28,6 +28,7 @@ from aeh_lan_control import (
     status_all,
 )
 from app_config import load_config
+import shelly_control
 
 
 ROOT = Path(__file__).resolve().parent
@@ -41,10 +42,15 @@ SCHEDULER_TICK_SECONDS = 20
 SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 TIMER_GRACE_MINUTES = 10
 TIMER_RETRY_SECONDS = 60
+MAX_BODY_BYTES = 64 * 1024
+LOGIN_FAIL_DELAY_SECONDS = 1.0
 
 AC_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
 TIMER_LOCK = threading.Lock()
+
+SHELLY_OPTIONS = APP_CONFIG.get("shelly") or {}
+SHELLY_HUB: shelly_control.ShellyHub | None = None   # creato in main()
 
 APP_STATE = {
     "devices": [{**device, "status": None} for device in DEVICES],
@@ -160,6 +166,7 @@ def state_snapshot() -> dict:
         {**timer, "runtime": timer_runtime_status(timer)}
         for timer in load_timers()
     ]
+    snapshot["shelly"] = SHELLY_HUB.snapshot() if SHELLY_HUB else None
     return snapshot
 
 
@@ -305,18 +312,36 @@ def load_timers() -> list[dict]:
 
 def save_timers(timers: list[dict]) -> None:
     with TIMER_LOCK:
-        with TIMERS_FILE.open("w", encoding="utf-8") as fh:
+        tmp = TIMERS_FILE.with_suffix(".json.tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
             json.dump(timers, fh, indent=2, sort_keys=True)
             fh.write("\n")
+        os.replace(tmp, TIMERS_FILE)
+
+
+SHELLY_TIMER_COMMANDS = {
+    "relay": {"on", "off"},
+    "light": {"on", "off"},
+    "roller": {"open", "close"},
+}
 
 
 def validate_timer(payload: dict, existing_id: str | None = None) -> dict:
-    host = str(payload.get("host", "")).strip()
-    if host not in {device["ip"] for device in DEVICES}:
-        raise ValueError("host non configurato")
+    """Un timer comanda un condizionatore (`host`) oppure un canale Shelly (`shelly`)."""
+    shelly_id = str(payload.get("shelly") or "").strip()
+    host = "" if shelly_id else str(payload.get("host", "")).strip()
     command = str(payload.get("command", "")).strip()
-    if command not in {"on", "off"}:
-        raise ValueError("il timer server supporta solo on/off")
+    if shelly_id:
+        if SHELLY_HUB is None:
+            raise ValueError("Shelly non attivi")
+        kind = SHELLY_HUB.kind_of(shelly_id)
+        if command not in SHELLY_TIMER_COMMANDS[kind]:
+            raise ValueError(f"comando timer non valido per {kind}")
+    else:
+        if host not in {device["ip"] for device in DEVICES}:
+            raise ValueError("host non configurato")
+        if command not in {"on", "off"}:
+            raise ValueError("il timer server supporta solo on/off")
     at = str(payload.get("at", "")).strip()
     if len(at) != 5 or at[2] != ":":
         raise ValueError("orario non valido, usa HH:MM")
@@ -329,6 +354,7 @@ def validate_timer(payload: dict, existing_id: str | None = None) -> dict:
     return {
         "id": existing_id or secrets.token_hex(8),
         "host": host,
+        "shelly": shelly_id,
         "command": command,
         "at": at,
         "days": sorted(set(days)),
@@ -390,26 +416,34 @@ def run_due_timers() -> None:
             continue
         if not timer_retry_wait_elapsed(timer):
             continue
-        host = timer["host"]
+        shelly_id = timer.get("shelly") or ""
+        host = shelly_id or timer["host"]
         command = timer["command"]
         set_busy(True, f"timer:{host}:{command}")
         try:
             attempted_at = now_iso()
             timer["last_attempt_at"] = attempted_at
             timer["last_attempt_epoch"] = time.time()
-            with AC_LOCK:
-                result = execute_lan(host=host, command=command)
-            timer["last_result"] = asdict(result)
             changed = True
-            if not result.ok:
-                print(f"Timer fallito: {host} {command}: {result.error}", flush=True)
-                continue
+            if shelly_id:
+                if SHELLY_HUB is None:
+                    raise RuntimeError("Shelly non attivi")
+                SHELLY_HUB.command(shelly_id, command)
+                timer["last_result"] = {"ok": True, "shelly": shelly_id, "command": command}
+            else:
+                with AC_LOCK:
+                    result = execute_lan(host=host, command=command)
+                timer["last_result"] = asdict(result)
+                if not result.ok:
+                    print(f"Timer fallito: {host} {command}: {result.error}", flush=True)
+                    continue
             timer["last_run_date"] = today
             timer["last_run_at"] = attempted_at
             with STATE_LOCK:
                 APP_STATE["last_timer_run"] = timer["last_run_at"]
                 APP_STATE["last_action"] = f"timer:{host}:{command}"
-            poll_one_device(host, "post-timer-single-poll")
+            if not shelly_id:
+                poll_one_device(host, "post-timer-single-poll")
         except Exception as exc:
             timer["last_result"] = {"ok": False, "error": str(exc)}
             timer["last_attempt_at"] = now_iso()
@@ -451,6 +485,30 @@ def scheduler_loop() -> None:
         time.sleep(SCHEDULER_TICK_SECONDS)
 
 
+def shelly_loop(poll_seconds: float) -> None:
+    """Polling Shelly separato dai condizionatori (gli Shelly reggono letture frequenti)."""
+    if SHELLY_HUB is None:
+        return
+    if SHELLY_HUB.empty:
+        try:
+            print(f"Shelly: prima scansione {SHELLY_HUB.network}...", flush=True)
+            print(f"Shelly: {SHELLY_HUB.discover()}", flush=True)
+        except Exception as exc:
+            print(f"Shelly: scansione fallita: {exc}", flush=True)
+    while True:
+        try:
+            SHELLY_HUB.poll()
+        except Exception as exc:
+            print(f"Polling Shelly fallito: {exc}", flush=True)
+        time.sleep(poll_seconds)
+
+
+def require_shelly() -> shelly_control.ShellyHub:
+    if SHELLY_HUB is None:
+        raise ValueError("Shelly disattivati in config.json")
+    return SHELLY_HUB
+
+
 def password_hash(password: str) -> str:
     return hashlib.sha256(password.encode()).hexdigest()
 
@@ -489,7 +547,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             if not self.require_auth(send_body=False):
                 return
-            if path in {"/api/session", "/api/devices", "/api/status", "/api/timers"}:
+            if path in {"/api/session", "/api/devices", "/api/status", "/api/timers", "/api/shelly"}:
                 self.reply_json({}, send_body=False)
                 return
             self.send_error(404)
@@ -507,8 +565,8 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_static(path.lstrip("/"))
             return
         if path == "/api/session":
-            self.require_auth()
-            self.reply_json({"ok": True})
+            if self.require_auth():
+                self.reply_json({"ok": True})
             return
         if path.startswith("/api/"):
             if not self.require_auth():
@@ -521,6 +579,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if not self.json_request_ok():
+            return
         if path == "/api/login":
             self.handle_login()
             return
@@ -532,6 +592,8 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_api_post(path)
 
     def do_PUT(self):
+        if not self.json_request_ok():
+            return
         if not self.require_auth():
             return
         self.handle_api_put(urlparse(self.path).path)
@@ -542,6 +604,14 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_api_delete(urlparse(self.path).path)
 
     def handle_api_get(self, path: str) -> None:
+        try:
+            self._handle_api_get(path)
+        except ValueError as exc:
+            self.reply_json({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self.reply_json({"ok": False, "error": str(exc)}, status=500)
+
+    def _handle_api_get(self, path: str) -> None:
         if path == "/api/devices":
             self.reply_json(state_snapshot()["devices"])
             return
@@ -554,8 +624,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/timers":
             self.reply_json(load_timers())
             return
+        if path == "/api/shelly":
+            hub = require_shelly()
+            query = parse_qs(urlparse(self.path).query)
+            if query.get("refresh", ["0"])[0] in ("1", "true", "yes"):
+                channel = query.get("id", [""])[0]
+                hub.poll([channel] if channel else None)
+            self.reply_json(hub.snapshot())
+            return
         if path == "/api/scan":
-            report = discover("192.168.1.0/24", DEFAULT_PORTS, include_vendors=True)
+            vendor_lookup = bool((APP_CONFIG.get("scan") or {}).get("vendor_lookup"))
+            report = discover("192.168.1.0/24", DEFAULT_PORTS, include_vendors=vendor_lookup)
             report["wifi"] = wifi_scan()
             self.reply_json(report)
             return
@@ -565,8 +644,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = self.read_json()
             if path == "/api/lan-command":
-                host = payload["host"]
-                command = payload["command"]
+                host = str(payload.get("host", ""))
+                command = str(payload.get("command", ""))
+                if host not in {device["ip"] for device in DEVICES}:
+                    self.reply_json({"ok": False, "error": "host non configurato"}, status=400)
+                    return
                 set_busy(True, f"{host}:{command}")
                 try:
                     with AC_LOCK:
@@ -582,6 +664,16 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply_json(body)
                 finally:
                     set_busy(False)
+                return
+            if path == "/api/shelly/command":
+                hub = require_shelly()
+                result = hub.command(str(payload.get("id", "")), str(payload.get("action", "")), payload.get("value"))
+                with STATE_LOCK:
+                    APP_STATE["last_action"] = f"shelly {payload.get('id')}: {payload.get('action')}"
+                self.reply_json(result)
+                return
+            if path == "/api/shelly/discover":
+                self.reply_json(require_shelly().discover())
                 return
             if path == "/api/sync-time":
                 self.reply_json(sync_time_all("manual-time-sync"))
@@ -601,26 +693,38 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply_json(result.__dict__)
                 return
             self.send_error(404)
+        except ValueError as exc:
+            self.reply_json({"ok": False, "error": str(exc)}, status=400)
         except Exception as exc:
             self.reply_json({"ok": False, "error": str(exc)}, status=500)
 
     def handle_api_put(self, path: str) -> None:
-        if path != "/api/timers":
-            self.send_error(404)
-            return
         try:
             payload = self.read_json()
-            self.reply_json(update_timer(payload["id"], payload))
+            if path == "/api/timers":
+                self.reply_json(update_timer(str(payload.get("id", "")), payload))
+                return
+            if path == "/api/shelly":
+                self.reply_json(require_shelly().update_meta(str(payload.get("id", "")), payload))
+                return
+            self.send_error(404)
+        except ValueError as exc:
+            self.reply_json({"ok": False, "error": str(exc)}, status=400)
         except Exception as exc:
             self.reply_json({"ok": False, "error": str(exc)}, status=500)
 
     def handle_api_delete(self, path: str) -> None:
-        if path != "/api/timers":
-            self.send_error(404)
-            return
         try:
             query = parse_qs(urlparse(self.path).query)
-            self.reply_json(delete_timer(query.get("id", [""])[0]))
+            if path == "/api/timers":
+                self.reply_json(delete_timer(query.get("id", [""])[0]))
+                return
+            if path == "/api/shelly":
+                self.reply_json(require_shelly().forget_device(query.get("mac", [""])[0]))
+                return
+            self.send_error(404)
+        except ValueError as exc:
+            self.reply_json({"ok": False, "error": str(exc)}, status=400)
         except Exception as exc:
             self.reply_json({"ok": False, "error": str(exc)}, status=500)
 
@@ -628,6 +732,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = self.read_json()
             if not verify_password(str(payload.get("password", ""))):
+                time.sleep(LOGIN_FAIL_DELAY_SECONDS)  # rallenta i tentativi a raffica
                 self.reply_json({"ok": False, "error": "password errata"}, status=401)
                 return
             expires = int(time.time()) + SESSION_TTL_SECONDS
@@ -677,9 +782,24 @@ class Handler(BaseHTTPRequestHandler):
         if send_body:
             self.wfile.write(body)
 
+    def json_request_ok(self) -> bool:
+        """POST/PUT solo con corpo JSON: blocca i form cross-site (difesa CSRF)."""
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        content_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if length and content_type != "application/json":
+            self.reply_json({"ok": False, "error": "Content-Type deve essere application/json"}, status=415)
+            return False
+        if length > MAX_BODY_BYTES:
+            self.reply_json({"ok": False, "error": "richiesta troppo grande"}, status=413)
+            return False
+        return True
+
     def read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0"))
-        return json.loads(self.rfile.read(length) or b"{}")
+        length = min(int(self.headers.get("Content-Length", "0") or 0), MAX_BODY_BYTES)
+        data = json.loads(self.rfile.read(length) or b"{}")
+        if not isinstance(data, dict):
+            raise ValueError("il corpo deve essere un oggetto JSON")
+        return data
 
     def reply_json(self, body, status: int = 200, clear_cookie: bool = False, send_body: bool = True) -> None:
         data = json.dumps(body).encode()
@@ -694,6 +814,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    global SHELLY_HUB
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
@@ -718,6 +839,10 @@ def main() -> int:
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     scheduler = threading.Thread(target=scheduler_loop, daemon=True)
     scheduler.start()
+    if SHELLY_OPTIONS.get("enabled", True):
+        SHELLY_HUB = shelly_control.ShellyHub(SHELLY_OPTIONS)
+        poll_seconds = max(5.0, float(SHELLY_OPTIONS.get("poll_seconds", 30) or 30))
+        threading.Thread(target=shelly_loop, args=(poll_seconds,), daemon=True).start()
     print(f"http://{args.host}:{args.port}")
     httpd.serve_forever()
     return 0
