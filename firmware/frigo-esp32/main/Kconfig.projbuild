@@ -1,0 +1,88 @@
+menu "Frigo"
+
+    config FRIGO_NAME
+        string "Nome del dispositivo (hostname, client MQTT)"
+        default "frigo-roma"
+
+    menu "Hardware"
+        config FRIGO_PIN_DHT
+            int "GPIO sensore DHT22"
+            default 16
+        config FRIGO_PIN_COMPRESSOR
+            int "GPIO rele' compressore"
+            default 27
+        config FRIGO_PIN_LIGHT
+            int "GPIO rele' luce"
+            default 26
+        config FRIGO_RELAY_ACTIVE_LOW
+            bool "Rele' attivi con livello basso"
+            default y
+    endmenu
+
+    menu "Termostato (valori di fabbrica, modificabili via web/MQTT)"
+        config FRIGO_SETPOINT_X10
+            int "Setpoint in decimi di grado"
+            default 80
+        config FRIGO_SETPOINT_MIN_X10
+            int "Setpoint minimo ammesso, decimi di grado (limite fisso)"
+            default 0
+        config FRIGO_SETPOINT_MAX_X10
+            int "Setpoint massimo ammesso, decimi di grado (limite fisso)"
+            default 150
+        config FRIGO_DIFF_ON_X10
+            int "Partenza a setpoint + questo valore (decimi)"
+            default 15
+        config FRIGO_DIFF_OFF_X10
+            int "Fermata a setpoint - questo valore (decimi)"
+            default 10
+        config FRIGO_MIN_OFF_S
+            int "Fermo minimo del compressore (s, minimo 120)"
+            default 180
+        config FRIGO_MIN_ON_S
+            int "Marcia minima del compressore (s, minimo 30)"
+            default 180
+    endmenu
+
+    menu "Rete (valori di fabbrica, modificabili dalla pagina web)"
+        config FRIGO_WIFI_SSID
+            string "Wi-Fi SSID"
+            default ""
+        config FRIGO_WIFI_PASSWORD
+            string "Wi-Fi password"
+            default ""
+        config FRIGO_WIFI_STATIC_IP
+            string "IP statico (vuoto = DHCP)"
+            default ""
+        config FRIGO_WIFI_GATEWAY
+            string "Gateway"
+            default ""
+        config FRIGO_WIFI_NETMASK
+            string "Netmask"
+            default "255.255.255.0"
+        config FRIGO_WIFI_DNS
+            string "DNS (vuoto = gateway)"
+            default ""
+        config FRIGO_AP_PASSWORD
+            string "Password access point di configurazione (min 8 caratteri)"
+            default "frigo-setup"
+        config FRIGO_WEB_PASSWORD
+            string "Password pagina web e API (utente admin)"
+            default ""
+    endmenu
+
+    menu "MQTT (facoltativo)"
+        config FRIGO_MQTT_URI
+            string "URI broker (vuoto = MQTT spento), es. mqtts://broker:8883"
+            default ""
+        config FRIGO_MQTT_USERNAME
+            string "Utente"
+            default ""
+        config FRIGO_MQTT_PASSWORD
+            string "Password"
+            default ""
+        config FRIGO_MQTT_TOPIC
+            string "Radice dei topic"
+            default "frigo/roma"
+    endmenu
+
+endmenu

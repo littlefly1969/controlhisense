@@ -48,6 +48,7 @@ DEFAULT_CONFIG = {
     },
     "devices": DEFAULT_DEVICES,
     "fridges": [],
+    "mqtt": {},
 }
 
 
@@ -98,28 +99,35 @@ def normalize_devices(devices: list[dict[str, Any]]) -> list[dict[str, str]]:
 
 
 def normalize_fridges(fridges: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Frigo con firmware ESPHome (vedi esphome/frigo.yaml)."""
+    """Frigo con firmware proprio (vedi firmware/frigo-esp32/README.md)."""
     normalized = []
+    seen = set()
     for index, fridge in enumerate(fridges, start=1):
         if not isinstance(fridge, dict):
             raise ValueError("ogni frigo in config.json deve essere un oggetto")
+        fridge_id = str(fridge.get("id", "")).strip()
+        if not fridge_id or fridge_id in seen:
+            raise ValueError(f"frigo {index}: id mancante o duplicato")
+        seen.add(fridge_id)
+        transport = str(fridge.get("transport", "http")).strip()
         ip = str(fridge.get("ip", "")).strip()
-        if not ip:
-            raise ValueError(f"frigo {index}: manca ip")
+        topic = str(fridge.get("topic", "")).strip().rstrip("/")
+        if transport == "http" and not ip:
+            raise ValueError(f"frigo {fridge_id}: con transport http serve ip")
+        if transport == "mqtt" and not topic:
+            raise ValueError(f"frigo {fridge_id}: con transport mqtt serve topic")
+        if transport not in ("http", "mqtt"):
+            raise ValueError(f"frigo {fridge_id}: transport deve essere http o mqtt")
         location = str(fridge.get("location", "")).strip()
-        name = str(fridge.get("name", "")).strip() or location or f"Frigo {index}"
-        low = float(fridge.get("setpoint_min", 0))
-        high = float(fridge.get("setpoint_max", 12))
-        if low >= high:
-            raise ValueError(f"frigo {index}: setpoint_min deve essere < setpoint_max")
+        name = str(fridge.get("name", "")).strip() or location or fridge_id
         normalized.append({
+            "id": fridge_id,
             "name": name,
             "location": location or name,
+            "transport": transport,
             "ip": ip,
-            "username": str(fridge.get("username", "")).strip(),
             "password": str(fridge.get("password", "")),
-            "setpoint_min": low,
-            "setpoint_max": high,
+            "topic": topic,
         })
     return normalized
 

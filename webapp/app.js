@@ -506,33 +506,41 @@ async function logout() {
 }
 
 /* ---------------------------------------------------------------------------
-   Frigo (firmware ESPHome: il termostato gira sul dispositivo)
+   Frigo (firmware proprio: termostato e protezioni girano sul dispositivo)
    --------------------------------------------------------------------------- */
+const FRIDGE_REASONS = {
+  idle: 'Temperatura ok', cooling: 'Raffredda', disabled: 'Termostato spento',
+  sensor_fault: 'Sensore guasto: compressore fermo', wait_min_off: 'Attende fermo minimo',
+  wait_min_on: 'Attende marcia minima', max_on: 'Pausa dopo marcia lunga',
+};
+
 function fmtNum(value, digits = 1) {
   return typeof value === 'number' ? value.toFixed(digits) : '–';
 }
 
+function fridgeById(id) {
+  return fridges.find(f => f.id === id);
+}
+
 function renderFridges() {
-  const block = $('fridgeBlock');
-  block.hidden = !fridges.length;
+  $('fridgeBlock').hidden = !fridges.length;
   if (!fridges.length) return;
   $('fridges').innerHTML = fridges.map(fr => {
     const st = fr.status;
-    const f = st?.fields || {};
-    const host = esc(fr.ip);
-    const online = !!st?.ok;
-    const thermoOn = f.thermostat_on === true;
+    const s = st?.state || {};
+    const online = !!st?.online;
+    const id = esc(fr.id);
     const badges = [];
     if (!st) badges.push('<span class="pill off">In attesa</span>');
-    else if (!online) badges.push('<span class="pill err">Offline</span>');
-    else {
-      badges.push(thermoOn ? '<span class="pill on">Termostato ON</span>' : '<span class="pill off">Termostato OFF</span>');
-      badges.push(f.compressor_on ? '<span class="pill cool">Compressore in marcia</span>' : '<span class="pill off">Compressore fermo</span>');
-      if (f.sensor_fault) badges.push(`<span class="pill err">${icon('alert', 'ico-sm')} Sensore guasto: compressore fermo</span>`);
-      if (f.temp_alarm) badges.push(`<span class="pill err">${icon('alert', 'ico-sm')} Temperatura alta</span>`);
+    else if (!online) badges.push(`<span class="pill err">${esc(st.error || 'Offline')}</span>`);
+    if (st?.state) {
+      const wait = s.wait_s ? ` (${Math.ceil(s.wait_s / 60)} min)` : '';
+      badges.push(s.compressor ? '<span class="pill cool">Compressore ON</span>' : '<span class="pill off">Compressore OFF</span>');
+      badges.push(`<span class="pill ${s.sensor_fault ? 'err' : 'off'}">${esc(FRIDGE_REASONS[s.reason] || s.reason)}${wait}</span>`);
+      if (s.alarm) badges.push(`<span class="pill err">${icon('alert', 'ico-sm')} Temperatura alta</span>`);
     }
-    const sp = typeof f.setpoint === 'number' ? f.setpoint : null;
-    const lightKnown = typeof f.light_on === 'boolean';
+    const sp = typeof s.setpoint === 'number' ? s.setpoint : null;
+    const can = online && sp !== null;
     return `
       <article class="fridge-card${online ? '' : ' is-offline'}">
         <div class="fridge-head">
@@ -540,61 +548,72 @@ function renderFridges() {
             <span class="eyebrow">${esc(fr.location)}</span>
             <h3>${esc(fr.name)}</h3>
           </div>
-          <button class="icon-btn" type="button" title="Aggiorna" onclick="refreshFridge('${host}')">${icon('refresh')}</button>
+          <button class="icon-btn" type="button" title="Aggiorna" onclick="refreshFridge('${id}')">${icon('refresh')}</button>
         </div>
         <div class="fridge-readings">
-          <div><span class="fridge-temp">${fmtNum(f.temperature)}<sup>°C</sup></span><small>interna</small></div>
-          <div><span class="fridge-hum">${fmtNum(f.humidity, 0)}<sup>%</sup></span><small>umidità</small></div>
+          <div><span class="fridge-temp">${fmtNum(s.temperature)}<sup>°C</sup></span><small>interna</small></div>
+          <div><span class="fridge-hum">${fmtNum(s.humidity, 0)}<sup>%</sup></span><small>umidità</small></div>
         </div>
         <div class="fridge-badges">${badges.join('')}</div>
         <div class="stepper fridge-stepper">
-          <button class="round-btn" type="button" aria-label="Setpoint giù" ${sp === null ? 'disabled' : ''} onclick="setFridgeSetpoint('${host}', ${sp ?? 0} - 0.5)">${icon('minus')}</button>
-          <div class="fridge-sp"><b>${sp === null ? '–' : sp.toFixed(1)}°C</b><small>setpoint (${fmtNum(fr.setpoint_min, 0)}–${fmtNum(fr.setpoint_max, 0)})</small></div>
-          <button class="round-btn" type="button" aria-label="Setpoint su" ${sp === null ? 'disabled' : ''} onclick="setFridgeSetpoint('${host}', ${sp ?? 0} + 0.5)">${icon('plus')}</button>
+          <button class="round-btn" type="button" aria-label="Setpoint giù" ${can ? '' : 'disabled'} onclick="stepFridgeSetpoint('${id}', -0.5)">${icon('minus')}</button>
+          <div class="fridge-sp"><b>${sp === null ? '–' : sp.toFixed(1)}°C</b><small>${sp === null ? 'setpoint' : `parte a ${fmtNum(sp + s.diff_on)}, si ferma a ${fmtNum(sp - s.diff_off)}`}</small></div>
+          <button class="round-btn" type="button" aria-label="Setpoint su" ${can ? '' : 'disabled'} onclick="stepFridgeSetpoint('${id}', 0.5)">${icon('plus')}</button>
         </div>
         <div class="quick fridge-actions">
-          <button type="button" ${online ? '' : 'disabled'} onclick="fridgeCmd('${host}', '${thermoOn ? 'thermostat_off' : 'thermostat_on'}')">${icon('power')}<span>${thermoOn ? 'Spegni frigo' : 'Accendi frigo'}</span></button>
-          <button type="button" ${online && lightKnown ? '' : 'disabled'} onclick="fridgeCmd('${host}', 'light_toggle')">${icon('bulb')}<span>${lightKnown ? (f.light_on ? 'Luce: accesa' : 'Luce: spenta') : 'Luce n/d'}</span></button>
+          <button type="button" ${can ? '' : 'disabled'} onclick="toggleFridgeEnabled('${id}')">${icon('power')}<span>${s.enabled ? 'Spegni frigo' : 'Accendi frigo'}</span></button>
+          <button type="button" ${can ? '' : 'disabled'} onclick="fridgeCmd('${id}', {light: ${!s.light}})">${icon('bulb')}<span>${s.light ? 'Luce: accesa' : 'Luce: spenta'}</span></button>
         </div>
-        <div class="advanced-only muted fridge-meta">Letto ${fmtDate(st?.updated_at)} · ${host}${st && Object.keys(st.errors || {}).length ? ' · errori: ' + esc(JSON.stringify(st.errors)) : ''}</div>
+        <div class="advanced-only muted fridge-meta">
+          ${esc(fr.transport.toUpperCase())} · letto ${fmtDate(st?.updated_at)}${s.fw ? ` · firmware ${esc(s.fw)}` : ''}${s.wifi ? ` · ${esc(s.wifi.ssid)} ${s.wifi.rssi} dBm` : ''}${s.sensor_errors ? ` · errori sensore ${s.sensor_errors}` : ''}
+        </div>
       </article>`;
   }).join('');
 }
 
-async function fridgeCmd(host, action, value = null) {
-  const fr = fridges.find(x => x.ip === host);
-  if (action === 'thermostat_off' && !confirm(`Spegnere il termostato di ${fr?.name || host}? Il compressore resterà fermo.`)) return;
+async function fridgeCmd(id, command) {
+  const fr = fridgeById(id);
+  const label = fr?.name || id;
   setBusy(true);
-  $('status').textContent = `${fr?.name || host}: invio...`;
+  $('status').textContent = `${label}: invio...`;
   try {
     const res = await request('/api/fridge-command', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({host, action, value}),
+      body: JSON.stringify({id, command}),
     });
     const body = await res.json();
     $('result').textContent = JSON.stringify(body, null, 2);
     if (!res.ok || !body.ok) throw new Error(body.error || 'errore');
-    $('status').textContent = `${fr?.name || host}: fatto`;
+    $('status').textContent = body.queued ? `${label}: comando inviato via MQTT` : `${label}: fatto`;
   } catch (err) {
-    $('status').textContent = `${fr?.name || host}: ${err.message}`;
+    $('status').textContent = `${label}: ${err.message}`;
   } finally {
     setBusy(false);
-    loadState();
+    // Via MQTT lo stato nuovo arriva entro pochi secondi.
+    window.setTimeout(loadState, fr?.transport === 'mqtt' ? 2500 : 0);
   }
 }
 
-function setFridgeSetpoint(host, value) {
-  const fr = fridges.find(x => x.ip === host);
-  if (!fr) return;
-  const v = Math.round(Math.min(fr.setpoint_max, Math.max(fr.setpoint_min, value)) * 2) / 2;
-  fridgeCmd(host, 'set_setpoint', v);
+function stepFridgeSetpoint(id, delta) {
+  const s = fridgeById(id)?.status?.state;
+  if (!s) return;
+  const value = Math.round(Math.min(s.setpoint_max, Math.max(s.setpoint_min, s.setpoint + delta)) * 2) / 2;
+  fridgeCmd(id, {setpoint: value});
 }
 
-async function refreshFridge(host) {
+function toggleFridgeEnabled(id) {
+  const fr = fridgeById(id);
+  const s = fr?.status?.state;
+  if (!s) return;
+  if (s.enabled && !confirm(`Spegnere il termostato di ${fr.name}? Il compressore resterà fermo.`)) return;
+  fridgeCmd(id, {enabled: !s.enabled});
+}
+
+async function refreshFridge(id) {
   setBusy(true);
   try {
-    await request(`/api/fridges?refresh=1&host=${encodeURIComponent(host)}`);
+    await request(`/api/fridges?refresh=1&id=${encodeURIComponent(id)}`);
   } finally {
     setBusy(false);
     loadState();

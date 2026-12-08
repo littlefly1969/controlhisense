@@ -21,13 +21,26 @@
   ],
   "fridges": [
     {
+      "id": "roma",
+      "name": "Frigo Roma",
+      "location": "Roma",
+      "transport": "mqtt",
+      "topic": "frigo/roma"
+    },
+    {
+      "id": "cucina",
       "name": "Frigo cucina",
       "location": "Cucina",
-      "ip": "192.168.1.121",
-      "username": "admin",
-      "password": "cambia-password-web-frigo",
-      "setpoint_min": 0,
-      "setpoint_max": 12
+      "transport": "http",
+      "ip": "192.168.1.50",
+      "password": "password-web-del-frigo"
     }
-  ]
+  ],
+  "mqtt": {
+    "host": "broker.example.org",
+    "port": 8883,
+    "tls": true,
+    "username": "server-clima",
+    "password": "password-mqtt-server"
+  }
 }

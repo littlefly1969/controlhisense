@@ -500,3 +500,30 @@ body[data-mode="user"] .advanced-only { display: none !important; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* ---------------------------------------------------------------------------
+   Frigo
+   --------------------------------------------------------------------------- */
+.fridge-list { display: grid; gap: 12px; }
+.fridge-card {
+  display: grid; gap: 12px; padding: 14px;
+  border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-soft);
+}
+.fridge-card.is-offline { opacity: .75; }
+.fridge-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.fridge-head h3 { margin: 2px 0 0; font-size: 18px; }
+.fridge-card .eyebrow { color: var(--muted); }
+.fridge-readings { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.fridge-readings > div { display: grid; }
+.fridge-readings small { font-size: 12px; color: var(--muted); }
+.fridge-temp { font-size: 44px; font-weight: 800; letter-spacing: -.03em; line-height: 1; }
+.fridge-hum { font-size: 22px; font-weight: 800; text-align: right; }
+.fridge-readings sup { font-size: 14px; color: var(--muted); font-weight: 700; }
+.fridge-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.fridge-sp { text-align: center; display: grid; }
+.fridge-sp b { font-size: 24px; }
+.fridge-sp small { font-size: 12px; color: var(--muted); }
+.fridge-meta { font-size: 12px; }
+.pill.err { background: var(--err-soft); color: var(--err); }
+.pill.cool { background: color-mix(in srgb, #38bdf8 20%, transparent); color: #0ea5e9; }
+.pill .ico-sm, .ico-sm { width: 14px; height: 14px; margin-right: 4px; }

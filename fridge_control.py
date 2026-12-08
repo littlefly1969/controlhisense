@@ -1,137 +1,224 @@
-"""Controllo frigo via API web locale di ESPHome (componente web_server).
+"""Frigo con firmware proprio (firmware/frigo-esp32): lettura stato e comandi.
 
-Il termostato (isteresi, tempi minimi del compressore, ritardo all'avvio,
-spegnimento se il sensore si guasta) gira SUL DISPOSITIVO: vedi
-esphome/frigo.yaml. Questo modulo legge lo stato e cambia solo parametri
-"sicuri": setpoint (entro limiti), termostato acceso/spento, luce.
-Il relè del compressore non e' comandabile da qui, di proposito.
+Il termostato, la protezione del compressore e il failsafe del sensore girano
+SUL DISPOSITIVO. Da qui si leggono lo stato e si cambiano solo parametri che il
+firmware riporta comunque nei suoi limiti di sicurezza (setpoint, acceso/spento,
+luce, isteresi e tempi). Il rele' del compressore non e' comandabile.
 
-API ESPHome usata (https://esphome.io/web-api):
-  GET  /<dominio>/<entita>               -> {"id", "state", "value"}
-  POST /switch/<entita>/turn_on|turn_off|toggle
-  POST /number/<entita>/set?value=<n>
-Le entita' hanno nomi di una sola parola minuscola, cosi' l'URL e' lo stesso
-sia con lo schema vecchio (object_id) sia con quello nuovo (nome).
+Due modi di collegamento per ogni frigo (config.json, sezione "fridges"):
+
+  "transport": "http"  frigo nella stessa rete del server
+      GET  http://<ip>/api/status       POST http://<ip>/api/set
+      autenticazione HTTP Basic, utente "admin"
+
+  "transport": "mqtt"  frigo altrove, tramite broker (sezione "mqtt")
+      <topic>/state (retained)  <topic>/availability  <topic>/set  <topic>/result
+      richiede il pacchetto paho-mqtt sul server
 """
 from __future__ import annotations
 
+import base64
 import json
-import math
+import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-HTTP_TIMEOUT_SECONDS = 4
+HTTP_TIMEOUT_SECONDS = 5
+MQTT_STALE_SECONDS = 120          # il frigo pubblica ogni 30 s
 
-# chiave logica -> (dominio ESPHome, nome entita')
-ENTITIES = {
-    "temperature": ("sensor", "temperatura"),
-    "humidity": ("sensor", "umidita"),
-    "setpoint": ("number", "setpoint"),
-    "thermostat_on": ("switch", "termostato"),
-    "compressor_on": ("binary_sensor", "compressore"),
-    "light_on": ("switch", "luce"),
-    "sensor_fault": ("binary_sensor", "guasto"),
-    "temp_alarm": ("binary_sensor", "allarme"),
+# Comandi ammessi e tipo atteso (stesse chiavi del firmware).
+COMMAND_KEYS: dict[str, type] = {
+    "setpoint": float,
+    "enabled": bool,
+    "light": bool,
+    "diff_on": float,
+    "diff_off": float,
+    "min_off_s": int,
+    "min_on_s": int,
+    "max_on_s": int,
+    "alarm_delta": float,
+    "alarm_delay_s": int,
 }
-OPTIONAL_KEYS = {"humidity", "light_on", "temp_alarm"}
-
-ACTIONS = {"set_setpoint", "thermostat_on", "thermostat_off", "light_on", "light_off", "light_toggle"}
 
 
-def _opener(fridge: dict):
-    handlers = []
-    if fridge.get("username") and fridge.get("password"):
-        mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
-        mgr.add_password(None, f"http://{fridge['ip']}/", fridge["username"], fridge["password"])
-        handlers += [urllib.request.HTTPDigestAuthHandler(mgr), urllib.request.HTTPBasicAuthHandler(mgr)]
-    return urllib.request.build_opener(*handlers)
+def validate_command(command: Any) -> dict[str, Any]:
+    if not isinstance(command, dict) or not command:
+        raise ValueError("comando vuoto o non valido")
+    clean: dict[str, Any] = {}
+    for key, value in command.items():
+        expected = COMMAND_KEYS.get(key)
+        if expected is None:
+            raise ValueError(f"chiave non ammessa: {key}")
+        if expected is bool:
+            if not isinstance(value, bool):
+                raise ValueError(f"{key} deve essere true o false")
+            clean[key] = value
+        else:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{key} deve essere un numero")
+            clean[key] = expected(value)
+    return clean
 
 
-def _url(fridge: dict, domain: str, entity: str, action: str = "", query: dict | None = None) -> str:
-    path = f"/{domain}/{urllib.parse.quote(entity, safe='')}"
-    if action:
-        path += f"/{action}"
-    if query:
-        path += "?" + urllib.parse.urlencode(query)
-    return f"http://{fridge['ip']}{path}"
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _get(fridge: dict, domain: str, entity: str) -> dict:
-    with _opener(fridge).open(_url(fridge, domain, entity), timeout=HTTP_TIMEOUT_SECONDS) as resp:
-        return json.loads(resp.read() or b"{}")
+# ---------------------------------------------------------------------------
+# HTTP (stessa rete)
+# ---------------------------------------------------------------------------
 
-
-def _post(fridge: dict, domain: str, entity: str, action: str, query: dict | None = None) -> None:
-    req = urllib.request.Request(_url(fridge, domain, entity, action, query), data=b"", method="POST")
-    with _opener(fridge).open(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
-        resp.read()
-
-
-def _value(domain: str, body: dict) -> Any:
-    value = body.get("value")
-    if domain in ("switch", "binary_sensor"):
-        if isinstance(value, bool):
-            return value
-        return str(body.get("state", "")).upper() == "ON"
+def _http(fridge: dict, method: str, path: str, body: dict | None = None) -> dict:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"http://{fridge['ip']}{path}", data=data, method=method)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    if fridge.get("password"):
+        token = base64.b64encode(f"admin:{fridge['password']}".encode()).decode()
+        req.add_header("Authorization", f"Basic {token}")
     try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return None if math.isnan(number) else round(number, 1)
-
-
-def read_status(fridge: dict) -> dict:
-    """Legge tutte le entita'. ok=False se mancano quelle obbligatorie."""
-    fields: dict[str, Any] = {}
-    errors: dict[str, str] = {}
-    for key, (domain, entity) in ENTITIES.items():
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
+            return json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
         try:
-            fields[key] = _value(domain, _get(fridge, domain, entity))
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404 and key in OPTIONAL_KEYS:
-                fields[key] = None
-                continue
-            errors[key] = f"HTTP {exc.code}"
-        except Exception as exc:  # timeout, rete, JSON
-            errors[key] = str(exc)
-            if not fields:  # il primo fallisce: dispositivo offline, inutile insistere
-                break
-    required_missing = [k for k in errors if k not in OPTIONAL_KEYS]
-    return {
-        "ok": not required_missing,
-        "fields": fields,
-        "errors": errors,
-        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-    }
+            detail = json.loads(exc.read()).get("error")
+        except Exception:
+            detail = None
+        raise RuntimeError(detail or f"HTTP {exc.code}") from None
 
 
-def read_all(fridges: list[dict]) -> dict[str, dict]:
-    if not fridges:
-        return {}
-    with ThreadPoolExecutor(max_workers=min(4, len(fridges))) as pool:
-        results = pool.map(read_status, fridges)
-    return {f["ip"]: r for f, r in zip(fridges, results)}
+def _http_status(fridge: dict) -> dict:
+    try:
+        return {"ok": True, "online": True, "state": _http(fridge, "GET", "/api/status"), "updated_at": _now_iso()}
+    except Exception as exc:
+        return {"ok": False, "online": False, "error": str(exc), "updated_at": _now_iso()}
 
 
-def execute(fridge: dict, action: str, value: Any = None) -> dict:
-    if action not in ACTIONS:
-        raise ValueError(f"azione non valida: {action}")
-    if action == "set_setpoint":
+# ---------------------------------------------------------------------------
+# MQTT (frigo fuori casa)
+# ---------------------------------------------------------------------------
+
+class MqttLink:
+    """Un client verso il broker, condiviso da tutti i frigo MQTT."""
+
+    def __init__(self, cfg: dict, fridges: list[dict]):
+        import paho.mqtt.client as mqtt  # import qui: serve solo se ci sono frigo MQTT
+
+        self._lock = threading.Lock()
+        self._by_topic = {f["topic"]: f["id"] for f in fridges}
+        self._cache: dict[str, dict] = {f["id"]: {} for f in fridges}
         try:
-            target = float(value)
-        except (TypeError, ValueError):
-            raise ValueError("setpoint non numerico")
-        low, high = fridge["setpoint_min"], fridge["setpoint_max"]
-        if math.isnan(target) or not low <= target <= high:
-            raise ValueError(f"setpoint fuori range ({low}-{high} °C)")
-        _post(fridge, "number", ENTITIES["setpoint"][1], "set", {"value": f"{target:.1f}"})
-    elif action.startswith("thermostat_"):
-        _post(fridge, "switch", ENTITIES["thermostat_on"][1], "turn_on" if action == "thermostat_on" else "turn_off")
-    else:
-        verb = {"light_on": "turn_on", "light_off": "turn_off", "light_toggle": "toggle"}[action]
-        _post(fridge, "switch", ENTITIES["light_on"][1], verb)
-    return {"ok": True, "action": action, "value": value}
+            self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cfg.get("client_id", "server-clima"))
+        except AttributeError:  # paho-mqtt 1.x
+            self._client = mqtt.Client(client_id=cfg.get("client_id", "server-clima"))
+        if cfg.get("username"):
+            self._client.username_pw_set(cfg["username"], cfg.get("password") or None)
+        if cfg.get("tls", True):
+            self._client.tls_set()
+        self._client.on_connect = self._on_connect
+        self._client.on_message = self._on_message
+        self._client.reconnect_delay_set(min_delay=2, max_delay=60)
+        self._client.connect_async(cfg["host"], int(cfg.get("port", 8883)), keepalive=60)
+        self._client.loop_start()
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties=None):
+        for topic in self._by_topic:
+            client.subscribe([(f"{topic}/state", 1), (f"{topic}/availability", 1), (f"{topic}/result", 1)])
+
+    def _on_message(self, client, userdata, msg):
+        base, _, leaf = msg.topic.rpartition("/")
+        fridge_id = self._by_topic.get(base)
+        if fridge_id is None:
+            return
+        payload = msg.payload.decode("utf-8", "replace")
+        with self._lock:
+            entry = self._cache[fridge_id]
+            if leaf == "state":
+                try:
+                    entry["state"] = json.loads(payload)
+                    entry["received"] = time.time()
+                except ValueError:
+                    pass
+            elif leaf == "availability":
+                entry["availability"] = payload
+            elif leaf == "result":
+                entry["last_result"] = payload
+
+    def status(self, fridge: dict) -> dict:
+        with self._lock:
+            entry = dict(self._cache.get(fridge["id"], {}))
+        received = entry.get("received")
+        fresh = received is not None and time.time() - received < MQTT_STALE_SECONDS
+        online = entry.get("availability") == "online" and fresh
+        result = {
+            "ok": online,
+            "online": online,
+            "state": entry.get("state"),
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(received)) if received else None,
+        }
+        if not online:
+            result["error"] = "nessun dato recente dal broker" if entry.get("availability") != "offline" else "frigo offline"
+        if entry.get("last_result"):
+            result["last_result"] = entry["last_result"]
+        return result
+
+    def send(self, fridge: dict, command: dict) -> None:
+        info = self._client.publish(f"{fridge['topic']}/set", json.dumps(command), qos=1)
+        if info.rc != 0:
+            raise RuntimeError("broker MQTT non raggiungibile")
+
+
+# ---------------------------------------------------------------------------
+# Interfaccia per server.py
+# ---------------------------------------------------------------------------
+
+class FridgeHub:
+    def __init__(self, fridges: list[dict], mqtt_cfg: dict | None):
+        self.fridges = {f["id"]: f for f in fridges}
+        self._mqtt: MqttLink | None = None
+        self.mqtt_error: str | None = None
+        mqtt_fridges = [f for f in fridges if f["transport"] == "mqtt"]
+        if mqtt_fridges:
+            if not mqtt_cfg or not mqtt_cfg.get("host"):
+                self.mqtt_error = "manca la sezione mqtt in config.json"
+            else:
+                try:
+                    self._mqtt = MqttLink(mqtt_cfg, mqtt_fridges)
+                except ImportError:
+                    self.mqtt_error = "installa paho-mqtt sul server (pip install paho-mqtt)"
+                except Exception as exc:
+                    self.mqtt_error = f"MQTT: {exc}"
+
+    def get(self, fridge_id: str) -> dict:
+        fridge = self.fridges.get(fridge_id)
+        if fridge is None:
+            raise ValueError(f"frigo sconosciuto: {fridge_id}")
+        return fridge
+
+    def status(self, fridge: dict) -> dict:
+        if fridge["transport"] == "http":
+            return _http_status(fridge)
+        if self._mqtt is None:
+            return {"ok": False, "online": False, "error": self.mqtt_error, "updated_at": _now_iso()}
+        return self._mqtt.status(fridge)
+
+    def status_all(self, ids: list[str] | None = None) -> dict[str, dict]:
+        targets = [f for f in self.fridges.values() if ids is None or f["id"] in ids]
+        if not targets:
+            return {}
+        with ThreadPoolExecutor(max_workers=min(4, len(targets))) as pool:
+            return dict(zip((f["id"] for f in targets), pool.map(self.status, targets)))
+
+    def command(self, fridge_id: str, command: Any) -> dict:
+        fridge = self.get(fridge_id)
+        clean = validate_command(command)
+        if fridge["transport"] == "http":
+            state = _http(fridge, "POST", "/api/set", clean)
+            return {"ok": True, "status": {"ok": True, "online": True, "state": state, "updated_at": _now_iso()}}
+        if self._mqtt is None:
+            raise RuntimeError(self.mqtt_error or "MQTT non disponibile")
+        self._mqtt.send(fridge, clean)
+        return {"ok": True, "queued": True}

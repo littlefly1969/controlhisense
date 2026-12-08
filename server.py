@@ -50,7 +50,8 @@ TIMER_LOCK = threading.Lock()
 FRIDGE_LOCK = threading.Lock()
 
 FRIDGES = APP_CONFIG["fridges"]
-FRIDGE_PUBLIC_KEYS = ("name", "location", "ip", "setpoint_min", "setpoint_max")
+FRIDGE_PUBLIC_KEYS = ("id", "name", "location", "transport")
+FRIDGE_HUB: fridge_control.FridgeHub | None = None   # creato in main()
 
 APP_STATE = {
     "devices": [{**device, "status": None} for device in DEVICES],
@@ -235,39 +236,32 @@ def update_cached_fields(host: str, fields: dict) -> None:
             break
 
 
-def find_fridge(host: str) -> dict:
-    for fridge in FRIDGES:
-        if fridge["ip"] == host:
-            return fridge
-    raise ValueError(f"frigo sconosciuto: {host}")
-
-
 def store_fridge_status(results: dict[str, dict]) -> None:
     with STATE_LOCK:
         for index, fridge in enumerate(APP_STATE["fridges"]):
-            if fridge["ip"] in results:
-                APP_STATE["fridges"][index] = {**fridge, "status": results[fridge["ip"]]}
+            if fridge["id"] in results:
+                APP_STATE["fridges"][index] = {**fridge, "status": results[fridge["id"]]}
         APP_STATE["last_fridge_poll"] = now_iso()
 
 
-def poll_fridges(hosts: list[str] | None = None) -> None:
-    targets = [f for f in FRIDGES if hosts is None or f["ip"] in hosts]
-    if not targets:
+def poll_fridges(ids: list[str] | None = None) -> None:
+    if FRIDGE_HUB is None:
         return
     with FRIDGE_LOCK:
-        store_fridge_status(fridge_control.read_all(targets))
+        store_fridge_status(FRIDGE_HUB.status_all(ids))
 
 
 def fridge_command(payload: dict) -> dict:
-    fridge = find_fridge(str(payload.get("host", "")))
-    action = str(payload.get("action", ""))
+    if FRIDGE_HUB is None:
+        raise RuntimeError("nessun frigo configurato")
+    fridge_id = str(payload.get("id", ""))
     with FRIDGE_LOCK:
-        result = fridge_control.execute(fridge, action, payload.get("value"))
-        status = fridge_control.read_status(fridge)
-    store_fridge_status({fridge["ip"]: status})
+        result = FRIDGE_HUB.command(fridge_id, payload.get("command"))
+    if "status" in result:
+        store_fridge_status({fridge_id: result["status"]})
     with STATE_LOCK:
-        APP_STATE["last_action"] = f"{fridge['ip']}:{action}"
-    return {**result, "status": status}
+        APP_STATE["last_action"] = f"frigo {fridge_id}: {json.dumps(payload.get('command'))}"
+    return result
 
 
 def poll_all_devices(reason: str = "poll") -> list[dict]:
@@ -477,18 +471,11 @@ def scheduler_loop() -> None:
     except Exception as exc:
         print(f"Scheduler startup-poll fallito: {exc}", flush=True)
     next_poll = time.monotonic() + POLL_INTERVAL_SECONDS
-    next_fridge_poll = time.monotonic()
     next_time_sync = time.monotonic() + TIME_SYNC_INTERVAL_SECONDS
     while True:
         try:
             run_due_timers()
             now = time.monotonic()
-            if FRIDGES and now >= next_fridge_poll:
-                next_fridge_poll = now + FRIDGE_POLL_INTERVAL_SECONDS
-                try:
-                    poll_fridges()
-                except Exception as exc:
-                    print(f"Polling frigo fallito: {exc}", flush=True)
             if now >= next_time_sync:
                 sync_time_all("scheduled-time-sync")
                 next_time_sync = now + TIME_SYNC_INTERVAL_SECONDS
@@ -501,6 +488,16 @@ def scheduler_loop() -> None:
             with STATE_LOCK:
                 APP_STATE["last_action"] = f"scheduler-error:{exc}"
         time.sleep(SCHEDULER_TICK_SECONDS)
+
+
+def fridge_loop() -> None:
+    """Polling frigo separato dai condizionatori: non lo rallentano."""
+    while True:
+        try:
+            poll_fridges()
+        except Exception as exc:
+            print(f"Polling frigo fallito: {exc}", flush=True)
+        time.sleep(FRIDGE_POLL_INTERVAL_SECONDS)
 
 
 def password_hash(password: str) -> str:
@@ -609,8 +606,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/fridges":
             query = parse_qs(urlparse(self.path).query)
             if query.get("refresh", ["0"])[0] in ("1", "true", "yes"):
-                host = query.get("host", [""])[0]
-                poll_fridges([host] if host else None)
+                fridge_id = query.get("id", [""])[0]
+                poll_fridges([fridge_id] if fridge_id else None)
             self.reply_json(state_snapshot()["fridges"])
             return
         if path == "/api/scan":
@@ -756,6 +753,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    global FRIDGE_HUB
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
@@ -780,6 +778,9 @@ def main() -> int:
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     scheduler = threading.Thread(target=scheduler_loop, daemon=True)
     scheduler.start()
+    if FRIDGES:
+        FRIDGE_HUB = fridge_control.FridgeHub(FRIDGES, APP_CONFIG.get("mqtt"))
+        threading.Thread(target=fridge_loop, daemon=True).start()
     print(f"http://{args.host}:{args.port}")
     httpd.serve_forever()
     return 0
