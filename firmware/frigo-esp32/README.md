@@ -65,6 +65,29 @@ idf.py build
 
 Il file `sdkconfig` contiene le password: è escluso da Git e resta solo sul tuo PC.
 
+### Passaggio da ESPHome senza rischi
+
+Il punto è avere sempre un modo rapido per tornare indietro.
+
+1. **Meglio ancora: un secondo ESP32** (devkit da pochi euro). Lo programmi e lo provi al
+   banco con un DHT22 e i relè, senza compressore. Poi spegni il frigo, sposti i tre fili
+   (DHT22, relè compressore, relè luce) e l'alimentazione sulla scheda nuova, e tieni la
+   vecchia scheda ESPHome intatta: se qualcosa non va, la rimetti in un minuto.
+2. **Con la stessa scheda**: prima fai il **backup completo della flash ESPHome**, così puoi
+   ripristinarla esattamente com'è:
+
+   ```bash
+   esptool.py -p /dev/ttyUSB0 read_flash 0 0x400000 backup-esphome-frigo.bin
+   # ripristino, se serve:
+   esptool.py -p /dev/ttyUSB0 write_flash 0 backup-esphome-frigo.bin
+   ```
+
+   Controlla che il file pesi 4 MB e conservalo. Il ripristino richiede circa un minuto.
+3. Fai l'installazione col frigo **spento dalla presa** e riaccendilo solo quando la
+   pagina del frigo mostra temperatura e soglie corrette.
+4. Dopo la riaccensione il compressore parte solo dopo 3 minuti (fermo minimo): è normale.
+5. Nelle prime ore controlla dalla webapp che il compressore si accenda e si spenga alle soglie.
+
 **Prima installazione (via USB)**: cancella la flash, perché la tabella delle partizioni è diversa da quella di ESPHome.
 
 ```bash
