@@ -28,6 +28,7 @@ from aeh_lan_control import (
     status_all,
 )
 from app_config import load_config
+import fridge_control
 
 
 ROOT = Path(__file__).resolve().parent
@@ -36,6 +37,7 @@ TIMERS_FILE = ROOT / "timers.json"
 APP_CONFIG = load_config()
 
 POLL_INTERVAL_SECONDS = 5 * 60
+FRIDGE_POLL_INTERVAL_SECONDS = 30
 TIME_SYNC_INTERVAL_SECONDS = 60 * 60
 SCHEDULER_TICK_SECONDS = 20
 SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
@@ -45,10 +47,18 @@ TIMER_RETRY_SECONDS = 60
 AC_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
 TIMER_LOCK = threading.Lock()
+FRIDGE_LOCK = threading.Lock()
+
+FRIDGES = APP_CONFIG["fridges"]
+FRIDGE_PUBLIC_KEYS = ("name", "location", "ip", "setpoint_min", "setpoint_max")
 
 APP_STATE = {
     "devices": [{**device, "status": None} for device in DEVICES],
     "commands": available_command_groups(),
+    "fridges": [
+        {**{k: f[k] for k in FRIDGE_PUBLIC_KEYS}, "status": None} for f in FRIDGES
+    ],
+    "last_fridge_poll": None,
     "last_poll": None,
     "last_time_sync": None,
     "last_timer_run": None,
@@ -223,6 +233,41 @@ def update_cached_fields(host: str, fields: dict) -> None:
                 },
             }
             break
+
+
+def find_fridge(host: str) -> dict:
+    for fridge in FRIDGES:
+        if fridge["ip"] == host:
+            return fridge
+    raise ValueError(f"frigo sconosciuto: {host}")
+
+
+def store_fridge_status(results: dict[str, dict]) -> None:
+    with STATE_LOCK:
+        for index, fridge in enumerate(APP_STATE["fridges"]):
+            if fridge["ip"] in results:
+                APP_STATE["fridges"][index] = {**fridge, "status": results[fridge["ip"]]}
+        APP_STATE["last_fridge_poll"] = now_iso()
+
+
+def poll_fridges(hosts: list[str] | None = None) -> None:
+    targets = [f for f in FRIDGES if hosts is None or f["ip"] in hosts]
+    if not targets:
+        return
+    with FRIDGE_LOCK:
+        store_fridge_status(fridge_control.read_all(targets))
+
+
+def fridge_command(payload: dict) -> dict:
+    fridge = find_fridge(str(payload.get("host", "")))
+    action = str(payload.get("action", ""))
+    with FRIDGE_LOCK:
+        result = fridge_control.execute(fridge, action, payload.get("value"))
+        status = fridge_control.read_status(fridge)
+    store_fridge_status({fridge["ip"]: status})
+    with STATE_LOCK:
+        APP_STATE["last_action"] = f"{fridge['ip']}:{action}"
+    return {**result, "status": status}
 
 
 def poll_all_devices(reason: str = "poll") -> list[dict]:
@@ -432,11 +477,18 @@ def scheduler_loop() -> None:
     except Exception as exc:
         print(f"Scheduler startup-poll fallito: {exc}", flush=True)
     next_poll = time.monotonic() + POLL_INTERVAL_SECONDS
+    next_fridge_poll = time.monotonic()
     next_time_sync = time.monotonic() + TIME_SYNC_INTERVAL_SECONDS
     while True:
         try:
             run_due_timers()
             now = time.monotonic()
+            if FRIDGES and now >= next_fridge_poll:
+                next_fridge_poll = now + FRIDGE_POLL_INTERVAL_SECONDS
+                try:
+                    poll_fridges()
+                except Exception as exc:
+                    print(f"Polling frigo fallito: {exc}", flush=True)
             if now >= next_time_sync:
                 sync_time_all("scheduled-time-sync")
                 next_time_sync = now + TIME_SYNC_INTERVAL_SECONDS
@@ -489,7 +541,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             if not self.require_auth(send_body=False):
                 return
-            if path in {"/api/session", "/api/devices", "/api/status", "/api/timers"}:
+            if path in {"/api/session", "/api/devices", "/api/status", "/api/timers", "/api/fridges"}:
                 self.reply_json({}, send_body=False)
                 return
             self.send_error(404)
@@ -554,6 +606,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/timers":
             self.reply_json(load_timers())
             return
+        if path == "/api/fridges":
+            query = parse_qs(urlparse(self.path).query)
+            if query.get("refresh", ["0"])[0] in ("1", "true", "yes"):
+                host = query.get("host", [""])[0]
+                poll_fridges([host] if host else None)
+            self.reply_json(state_snapshot()["fridges"])
+            return
         if path == "/api/scan":
             report = discover("192.168.1.0/24", DEFAULT_PORTS, include_vendors=True)
             report["wifi"] = wifi_scan()
@@ -582,6 +641,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply_json(body)
                 finally:
                     set_busy(False)
+                return
+            if path == "/api/fridge-command":
+                self.reply_json(fridge_command(payload))
                 return
             if path == "/api/sync-time":
                 self.reply_json(sync_time_all("manual-time-sync"))

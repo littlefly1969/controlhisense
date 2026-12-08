@@ -47,6 +47,7 @@ DEFAULT_CONFIG = {
         "session_secret": "",
     },
     "devices": DEFAULT_DEVICES,
+    "fridges": [],
 }
 
 
@@ -59,6 +60,7 @@ def load_config() -> dict[str, Any]:
             raise ValueError("config.json deve contenere un oggetto JSON")
         config = merge_dict(config, loaded)
     config["devices"] = normalize_devices(config.get("devices", []))
+    config["fridges"] = normalize_fridges(config.get("fridges", []))
     return config
 
 
@@ -91,6 +93,33 @@ def normalize_devices(devices: list[dict[str, Any]]) -> list[dict[str, str]]:
             "ip": ip,
             "mac": mac,
             "softap": str(device.get("softap", "")).strip(),
+        })
+    return normalized
+
+
+def normalize_fridges(fridges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Frigo con firmware ESPHome (vedi esphome/frigo.yaml)."""
+    normalized = []
+    for index, fridge in enumerate(fridges, start=1):
+        if not isinstance(fridge, dict):
+            raise ValueError("ogni frigo in config.json deve essere un oggetto")
+        ip = str(fridge.get("ip", "")).strip()
+        if not ip:
+            raise ValueError(f"frigo {index}: manca ip")
+        location = str(fridge.get("location", "")).strip()
+        name = str(fridge.get("name", "")).strip() or location or f"Frigo {index}"
+        low = float(fridge.get("setpoint_min", 0))
+        high = float(fridge.get("setpoint_max", 12))
+        if low >= high:
+            raise ValueError(f"frigo {index}: setpoint_min deve essere < setpoint_max")
+        normalized.append({
+            "name": name,
+            "location": location or name,
+            "ip": ip,
+            "username": str(fridge.get("username", "")).strip(),
+            "password": str(fridge.get("password", "")),
+            "setpoint_min": low,
+            "setpoint_max": high,
         })
     return normalized
 

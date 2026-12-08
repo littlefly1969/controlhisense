@@ -18,5 +18,16 @@
       "mac": "b0:41:1d:00:00:02",
       "softap": "AEH-W4A1-b0411d000002"
     }
+  ],
+  "fridges": [
+    {
+      "name": "Frigo cucina",
+      "location": "Cucina",
+      "ip": "192.168.1.121",
+      "username": "admin",
+      "password": "cambia-password-web-frigo",
+      "setpoint_min": 0,
+      "setpoint_max": 12
+    }
   ]
 }
