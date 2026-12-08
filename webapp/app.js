@@ -475,15 +475,18 @@ async function toggleTimer(id, enabled) {
     if (!res.ok) $('status').textContent = `Timer: ${body.error || 'errore'}`;
   } catch (err) { /* gestito da request */ }
   await loadState();
+  if (timer.shelly) rerenderShellyKeepingEdits();
 }
 
 async function deleteTimer(id) {
   if (!confirm('Eliminare questo timer?')) return;
+  const isShelly = !!timers.find(t => t.id === id)?.shelly;
   try {
     const res = await request(`/api/timers?id=${encodeURIComponent(id)}`, {method: 'DELETE'});
     $('result').textContent = JSON.stringify(await res.json(), null, 2);
   } catch (err) { /* gestito da request */ }
   await loadState();
+  if (isShelly) rerenderShellyKeepingEdits();
 }
 
 async function scan() {
@@ -704,6 +707,21 @@ function renderShellyEditor(ch) {
     </div>`;
 }
 
+// Ridisegna la scheda Shelly aperta (es. dopo una modifica ai suoi timer)
+// mantenendo quanto gia' digitato nel modulo impostazioni e nel modulo timer.
+function rerenderShellyKeepingEdits() {
+  const saved = [...document.querySelectorAll('#shellyList form')].map(form =>
+    [...form.elements].filter(el => el.name).map(el => [el.name, el.type === 'checkbox' ? el.checked : el.value]));
+  renderShelly(true);
+  document.querySelectorAll('#shellyList form').forEach((form, i) => {
+    (saved[i] || []).forEach(([name, value]) => {
+      const el = form.elements[name];
+      if (!el) return;
+      if (el.type === 'checkbox') el.checked = value; else el.value = value;
+    });
+  });
+}
+
 function toggleShellyEditor(id) {
   shellyEditing = shellyEditing === id ? '' : id;
   renderShelly(true);
@@ -785,9 +803,10 @@ async function createShellyTimer(event, id) {
     const body = await res.json();
     $('result').textContent = JSON.stringify(body, null, 2);
     if (!res.ok) $('status').textContent = `Timer: ${body.error || 'errore'}`;
+    else form.reset();
   } catch (err) { /* gestito da request */ }
   await loadState();
-  renderShelly(true);
+  rerenderShellyKeepingEdits();
 }
 
 async function discoverShelly() {

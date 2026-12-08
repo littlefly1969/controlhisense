@@ -219,12 +219,36 @@ def channel_id(mac: str, kind: str, index: int) -> str:
 # --------------------------------------------------------------------------
 # Lettura stato
 # --------------------------------------------------------------------------
+class IdentityMismatch(ShellyError):
+    """All'IP salvato risponde un altro dispositivo (es. DHCP ha riassegnato l'IP)."""
+
+
+def check_mac(device: dict[str, Any], reported: Any) -> None:
+    mac = normalize_mac(reported or "")
+    if mac and mac != device["mac"]:
+        raise IdentityMismatch(
+            f"all'IP {device['ip']} ora risponde un altro dispositivo ({mac}): rilancia la ricerca Shelly"
+        )
+
+
+def verify_identity(device: dict[str, Any], timeout: float = HTTP_TIMEOUT) -> None:
+    """Controlla con /shelly che all'IP salvato ci sia ancora lo stesso MAC."""
+    info = http_get_json(device["ip"], "/shelly", timeout=timeout)
+    if not isinstance(info, dict) or not info.get("mac"):
+        raise IdentityMismatch(f"all'IP {device['ip']} non risponde piu' uno Shelly")
+    check_mac(device, info.get("mac"))
+
+
 def read_status(device: dict[str, Any], auth: tuple[str, str] | None) -> dict[str, dict[str, Any]]:
-    """Ritorna {channel_key: stato} per tutti i canali del dispositivo."""
+    """Ritorna {channel_key: stato} per tutti i canali del dispositivo.
+
+    Verifica anche il MAC riportato nello stato, cosi' uno Shelly diverso
+    finito sullo stesso IP non viene scambiato per quello registrato."""
     ip = device["ip"]
     result: dict[str, dict[str, Any]] = {}
     if device.get("gen", 1) == 1:
         st = http_get_json(ip, "/status", auth=auth) or {}
+        check_mac(device, st.get("mac"))
         meters = st.get("meters") or []
         common = {
             "temperature": st.get("temperature") if isinstance(st.get("temperature"), (int, float)) else
@@ -254,6 +278,7 @@ def read_status(device: dict[str, Any], auth: tuple[str, str] | None) -> dict[st
             result[key] = item
     else:
         st = http_get_json(ip, "/rpc/Shelly.GetStatus") or {}
+        check_mac(device, (st.get("sys") or {}).get("mac"))
         for ch in device["channels"]:
             kind, index = ch["kind"], ch["index"]
             comp = {"relay": "switch", "roller": "cover", "light": "light"}[kind]
@@ -522,6 +547,18 @@ class ShellyHub:
 
     def command(self, cid: str, action: str, value: Any = None) -> dict[str, Any]:
         device, ch = self.channel(cid)
+        # Prima di agire, verifica che all'IP salvato ci sia ancora QUESTO Shelly
+        # (MAC). Se l'IP e' cambiato, rifa' la scansione e usa l'indirizzo nuovo;
+        # se non lo ritrova, errore: mai comandare un dispositivo diverso.
+        try:
+            verify_identity(device)
+        except ShellyError as exc:
+            self.discover()
+            device, ch = self.channel(cid)
+            try:
+                verify_identity(device)
+            except ShellyError:
+                raise ShellyError(f"{exc}; dispositivo non ritrovato in rete") from exc
         response = send_command(device, ch["kind"], ch["index"], str(action), value, self.auth)
         # Le tapparelle impiegano secondi: la rilettura immediata mostra "in movimento".
         self.poll([cid])
