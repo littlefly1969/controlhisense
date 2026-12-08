@@ -42,6 +42,7 @@ typedef struct {
     bool     ever_valid;
     uint32_t last_valid_s;     // ultima lettura valida
     float    temperature;      // ultima lettura valida
+    bool     implausible;      // ultima lettura riuscita fuori range
     bool     sensor_fault;
     bool     alarm;            // temperatura alta da troppo tempo
     bool     above_alarm;

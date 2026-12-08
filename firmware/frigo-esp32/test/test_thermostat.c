@@ -66,6 +66,22 @@ static int test_sensor_fault_stops_immediately(void)
     return 0;
 }
 
+static int test_implausible_reading_stops_running_compressor(void)
+{
+    thermo_cfg_t c = cfg(); thermo_state_t s; thermo_init(&s);
+    CHECK(thermo_step(&s, &c, 1000, true, 12.0f));        // in marcia
+    CHECK(!thermo_step(&s, &c, 1005, true, 85.0f));       // lettura riuscita ma assurda: fermo subito
+    CHECK(s.sensor_fault && s.reason == THERMO_REASON_SENSOR_FAULT);
+    CHECK(!thermo_step(&s, &c, 1006, false, NAN));        // tentativo fallito: resta guasto
+    CHECK(s.sensor_fault);
+    CHECK(!thermo_step(&s, &c, 1010, true, -55.0f));      // anche sotto range
+    CHECK(s.sensor_fault);
+    CHECK(!thermo_step(&s, &c, 1015, true, 12.0f));       // torna plausibile: guasto finito,
+    CHECK(!s.sensor_fault && s.reason == THERMO_REASON_WAIT_OFF);   // ma vale il fermo minimo
+    CHECK(thermo_step(&s, &c, 1185, true, 12.0f));
+    return 0;
+}
+
 static int test_no_reading_at_boot_is_fault(void)
 {
     thermo_cfg_t c = cfg(); thermo_state_t s; thermo_init(&s);
@@ -117,7 +133,8 @@ int main(void)
 {
     int (*tests[])(void) = {
         test_boot_waits_min_off, test_hysteresis, test_min_on_and_min_off,
-        test_sensor_fault_stops_immediately, test_no_reading_at_boot_is_fault,
+        test_sensor_fault_stops_immediately, test_implausible_reading_stops_running_compressor,
+        test_no_reading_at_boot_is_fault,
         test_disable_and_max_on, test_alarm, test_sanitize_floors,
     };
     int failed = 0;

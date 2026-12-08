@@ -33,12 +33,20 @@ void thermo_sanitize(thermo_cfg_t *cfg, float sp_min, float sp_max)
 bool thermo_step(thermo_state_t *st, const thermo_cfg_t *cfg, uint32_t now_s,
                  bool reading_ok, float t)
 {
-    if (reading_ok && !isnan(t) && t >= THERMO_TEMP_VALID_MIN && t <= THERMO_TEMP_VALID_MAX) {
-        st->ever_valid = true;
-        st->last_valid_s = now_s;
-        st->temperature = t;
+    // Un tentativo senza dato (reading_ok = false) e' tollerato fino al timeout.
+    // Una lettura riuscita ma non plausibile e' invece un guasto immediato, che
+    // dura finche' non arriva una lettura plausibile.
+    if (reading_ok) {
+        const bool plausible = !isnan(t) && t >= THERMO_TEMP_VALID_MIN && t <= THERMO_TEMP_VALID_MAX;
+        st->implausible = !plausible;
+        if (plausible) {
+            st->ever_valid = true;
+            st->last_valid_s = now_s;
+            st->temperature = t;
+        }
     }
-    st->sensor_fault = !st->ever_valid || (now_s - st->last_valid_s) > cfg->sensor_timeout_s;
+    st->sensor_fault = !st->ever_valid || st->implausible ||
+                       (now_s - st->last_valid_s) > cfg->sensor_timeout_s;
 
     // Allarme temperatura alta (informativo, non cambia il comando).
     if (!st->sensor_fault && st->temperature > cfg->setpoint + cfg->alarm_delta) {
