@@ -47,6 +47,8 @@ DEFAULT_CONFIG = {
         "session_secret": "",
     },
     "devices": DEFAULT_DEVICES,
+    "fridges": [],
+    "mqtt": {},
 }
 
 
@@ -59,6 +61,7 @@ def load_config() -> dict[str, Any]:
             raise ValueError("config.json deve contenere un oggetto JSON")
         config = merge_dict(config, loaded)
     config["devices"] = normalize_devices(config.get("devices", []))
+    config["fridges"] = normalize_fridges(config.get("fridges", []))
     return config
 
 
@@ -91,6 +94,40 @@ def normalize_devices(devices: list[dict[str, Any]]) -> list[dict[str, str]]:
             "ip": ip,
             "mac": mac,
             "softap": str(device.get("softap", "")).strip(),
+        })
+    return normalized
+
+
+def normalize_fridges(fridges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Frigo con firmware proprio (vedi firmware/frigo-esp32/README.md)."""
+    normalized = []
+    seen = set()
+    for index, fridge in enumerate(fridges, start=1):
+        if not isinstance(fridge, dict):
+            raise ValueError("ogni frigo in config.json deve essere un oggetto")
+        fridge_id = str(fridge.get("id", "")).strip()
+        if not fridge_id or fridge_id in seen:
+            raise ValueError(f"frigo {index}: id mancante o duplicato")
+        seen.add(fridge_id)
+        transport = str(fridge.get("transport", "http")).strip()
+        ip = str(fridge.get("ip", "")).strip()
+        topic = str(fridge.get("topic", "")).strip().rstrip("/")
+        if transport == "http" and not ip:
+            raise ValueError(f"frigo {fridge_id}: con transport http serve ip")
+        if transport == "mqtt" and not topic:
+            raise ValueError(f"frigo {fridge_id}: con transport mqtt serve topic")
+        if transport not in ("http", "mqtt"):
+            raise ValueError(f"frigo {fridge_id}: transport deve essere http o mqtt")
+        location = str(fridge.get("location", "")).strip()
+        name = str(fridge.get("name", "")).strip() or location or fridge_id
+        normalized.append({
+            "id": fridge_id,
+            "name": name,
+            "location": location or name,
+            "transport": transport,
+            "ip": ip,
+            "password": str(fridge.get("password", "")),
+            "topic": topic,
         })
     return normalized
 

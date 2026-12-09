@@ -484,6 +484,18 @@ Durante le scansioni possono apparire altri dispositivi non Hisense sulla LAN,
 per esempio moduli Shelly (server `Mongoose`) o moduli ST/Ariston (`ST SPWF01S`).
 Riconoscili dal titolo HTTP o dal vendor e non usarli per il controllo Hisense.
 
+## Frigo
+
+I frigo usano un firmware proprio per ESP32 (`firmware/frigo-esp32/`, ESP-IDF):
+termostato con isteresi, protezione anti-ciclo del compressore, failsafe del sensore
+e watchdog girano sul chip; la webapp mostra temperatura, umidita', stato del
+compressore e permette di cambiare setpoint, accendere/spegnere e comandare la luce.
+Collegamento per frigo: `http` (stessa rete) oppure `mqtt` (frigo altrove, serve
+`pip install paho-mqtt` sul server). Dettagli in `firmware/frigo-esp32/README.md`.
+
+API del server: `GET /api/fridges[?refresh=1&id=...]`,
+`POST /api/fridge-command` con `{"id": "roma", "command": {"setpoint": 7.5}}`.
+
 ## File principali
 
 - `ac_discovery.py`: scan LAN, porte e Wi-Fi visibili.
@@ -492,6 +504,8 @@ Riconoscili dal titolo HTTP o dal vendor e non usarli per il controllo Hisense.
 - `aeh_w4a1_tool.py`: probe minimale XMV/status.
 - `app_config.py`: caricamento `config.json` e fallback di default.
 - `config.example.json`: esempio configurazione dispositivi/password.
+- `fridge_control.py`: stato e comandi dei frigo (HTTP diretto o MQTT).
+- `firmware/frigo-esp32/`: firmware ESP32 dei frigo.
 - `server.py`: backend HTTP con autenticazione, polling, timer e API.
 - `deploy.sh`: aggiornamento sicuro del clone a `origin/main` (anche dopo force-push).
 - `webapp/`: PWA installabile su telefono.

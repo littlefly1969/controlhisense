@@ -18,5 +18,29 @@
       "mac": "b0:41:1d:00:00:02",
       "softap": "AEH-W4A1-b0411d000002"
     }
-  ]
+  ],
+  "fridges": [
+    {
+      "id": "roma",
+      "name": "Frigo Roma",
+      "location": "Roma",
+      "transport": "mqtt",
+      "topic": "frigo/roma"
+    },
+    {
+      "id": "cucina",
+      "name": "Frigo cucina",
+      "location": "Cucina",
+      "transport": "http",
+      "ip": "192.168.1.50",
+      "password": "password-web-del-frigo"
+    }
+  ],
+  "mqtt": {
+    "host": "broker.example.org",
+    "port": 8883,
+    "tls": true,
+    "username": "server-clima",
+    "password": "password-mqtt-server"
+  }
 }

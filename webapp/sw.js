@@ -1,4 +1,4 @@
-const CACHE_NAME = 'condizionatori-v8';
+const CACHE_NAME = 'condizionatori-v9';
 const ASSETS = ['/', '/styles.css', '/app.js', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', event => {

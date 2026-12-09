@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frigo</title>
+<style>
+  :root { color-scheme: light dark; --bg:#0b1220; --card:#131c2e; --line:#26324a; --text:#e8eefb; --muted:#8a97b0;
+          --ok:#22c55e; --err:#ef4444; --warn:#f59e0b; --accent:#38bdf8; }
+  @media (prefers-color-scheme: light) { :root { --bg:#eef2f8; --card:#fff; --line:#d8e0ec; --text:#0f172a; --muted:#5b6b85; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:520px; margin:0 auto; padding:16px; display:grid; gap:14px; }
+  h1 { margin:0; font-size:20px; } h2 { margin:0 0 10px; font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+  section { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .big { font-size:52px; font-weight:800; letter-spacing:-.03em; }
+  .big small { font-size:18px; color:var(--muted); font-weight:600; }
+  .muted { color:var(--muted); font-size:13px; }
+  .pills { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .pill { padding:3px 10px; border-radius:999px; font-size:12px; font-weight:700; background:var(--line); }
+  .pill.ok { background:color-mix(in srgb, var(--ok) 20%, transparent); color:var(--ok); }
+  .pill.err { background:color-mix(in srgb, var(--err) 20%, transparent); color:var(--err); }
+  .pill.cool { background:color-mix(in srgb, var(--accent) 20%, transparent); color:var(--accent); }
+  button, input, select { font:inherit; color:inherit; }
+  button { border:1px solid var(--line); background:var(--bg); border-radius:12px; padding:10px 14px; font-weight:700; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:transparent; color:#04111f; }
+  button.round { width:52px; height:52px; border-radius:50%; font-size:24px; padding:0; }
+  input, select { width:100%; padding:9px 10px; border-radius:10px; border:1px solid var(--line); background:var(--bg); }
+  label { display:grid; gap:4px; font-size:12px; color:var(--muted); font-weight:600; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .grid .full { grid-column:1 / -1; }
+  .sp { text-align:center; } .sp b { font-size:28px; display:block; }
+  details summary { cursor:pointer; font-weight:700; }
+  details[open] summary { margin-bottom:12px; }
+  fieldset { border:1px solid var(--line); border-radius:12px; padding:10px; margin:0 0 10px; }
+  legend { font-size:12px; color:var(--muted); padding:0 6px; }
+  #msg { min-height:1.4em; font-size:13px; }
+  #msg.err { color:var(--err); }
+</style>
+</head>
+<body>
+<main>
+  <div class="row"><h1 id="name">Frigo</h1><span class="muted" id="conn">-</span></div>
+
+  <section>
+    <div class="row">
+      <div class="big" id="temp">–<small> °C</small></div>
+      <div class="muted" style="text-align:right">Umidità<br><b id="hum" style="font-size:20px;color:var(--text)">–</b></div>
+    </div>
+    <div class="pills" id="pills"></div>
+  </section>
+
+  <section>
+    <h2>Setpoint</h2>
+    <div class="row">
+      <button class="round" id="spDown" type="button">−</button>
+      <div class="sp"><b id="sp">–</b><span class="muted" id="band"></span></div>
+      <button class="round" id="spUp" type="button">+</button>
+    </div>
+    <div class="grid" style="margin-top:14px">
+      <button id="enabledBtn" type="button">–</button>
+      <button id="lightBtn" type="button">–</button>
+    </div>
+    <p id="msg"></p>
+  </section>
+
+  <section>
+    <details>
+      <summary>Termostato avanzato</summary>
+      <form id="thermoForm" class="grid">
+        <label>Partenza a setpoint + (°C)<input name="diff_on" type="number" step="0.1" min="0.2" max="5"></label>
+        <label>Fermata a setpoint − (°C)<input name="diff_off" type="number" step="0.1" min="0.2" max="5"></label>
+        <label>Fermo minimo (s, ≥120)<input name="min_off_s" type="number" min="120" max="3600"></label>
+        <label>Marcia minima (s, ≥30)<input name="min_on_s" type="number" min="30" max="3600"></label>
+        <label>Marcia massima (s, 0 = no)<input name="max_on_s" type="number" min="0" max="86400"></label>
+        <label>Allarme oltre setpoint + (°C)<input name="alarm_delta" type="number" step="0.5" min="1" max="20"></label>
+        <label class="full">Allarme dopo (s)<input name="alarm_delay_s" type="number" min="60" max="21600"></label>
+        <button class="full primary" type="submit">Salva termostato</button>
+      </form>
+    </details>
+  </section>
+
+  <section>
+    <details>
+      <summary>Rete, MQTT e password</summary>
+      <form id="cfgForm">
+        <label>Nome dispositivo<input name="name" maxlength="31"></label>
+        <p class="muted">Reti Wi-Fi provate in ordine. Password vuota = invariata. IP vuoto = DHCP.</p>
+        <div id="nets"></div>
+        <button type="button" id="scanBtn">Cerca reti</button>
+        <div id="scan" class="muted"></div>
+        <fieldset><legend>MQTT</legend>
+          <div class="grid">
+            <label class="full"><span><input name="mqtt_enabled" type="checkbox" style="width:auto"> attivo</span></label>
+            <label class="full">URI broker<input name="mqtt_uri" placeholder="mqtts://broker:8883"></label>
+            <label>Utente<input name="mqtt_username" autocomplete="off"></label>
+            <label>Password<input name="mqtt_password" type="password" autocomplete="new-password" placeholder="invariata"></label>
+            <label class="full">Topic<input name="mqtt_topic"></label>
+          </div>
+        </fieldset>
+        <fieldset><legend>Password</legend>
+          <div class="grid">
+            <label>Pagina web<input name="web_password" type="password" autocomplete="new-password" placeholder="invariata"></label>
+            <label>Access point<input name="ap_password" type="password" autocomplete="new-password" placeholder="invariata"></label>
+          </div>
+        </fieldset>
+        <button class="primary" type="submit" style="width:100%">Salva e riavvia</button>
+      </form>
+    </details>
+  </section>
+
+  <section>
+    <details>
+      <summary>Firmware</summary>
+      <p class="muted" id="fw"></p>
+      <input type="file" id="fwFile" accept=".bin">
+      <div class="grid" style="margin-top:10px">
+        <button type="button" id="otaBtn" class="primary">Aggiorna</button>
+        <button type="button" id="rebootBtn">Riavvia</button>
+      </div>
+    </details>
+  </section>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const REASONS = { idle: 'Temperatura ok', cooling: 'Raffredda', disabled: 'Spento',
+  sensor_fault: 'Sensore guasto: compressore fermo', wait_min_off: 'Attende fermo minimo',
+  wait_min_on: 'Attende marcia minima', max_on: 'Pausa dopo marcia lunga' };
+let st = null;
+
+function msg(text, isErr = false) { $('msg').textContent = text; $('msg').className = isErr ? 'err' : ''; }
+function esc(v) { const d = document.createElement('div'); d.textContent = v ?? ''; return d.innerHTML; }
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.ok === false) throw new Error(body.error || res.statusText);
+  return body;
+}
+const post = (path, data) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+
+function render(s) {
+  st = s;
+  $('name').textContent = s.name;
+  $('temp').innerHTML = `${s.temperature ?? '–'}<small> °C</small>`;
+  $('hum').textContent = s.humidity == null ? '–' : `${s.humidity.toFixed(0)}%`;
+  $('sp').textContent = `${s.setpoint.toFixed(1)} °C`;
+  $('band').textContent = `parte a ${(s.setpoint + s.diff_on).toFixed(1)}, si ferma a ${(s.setpoint - s.diff_off).toFixed(1)}`;
+  const wait = s.wait_s ? ` (${Math.ceil(s.wait_s / 60)} min)` : '';
+  $('pills').innerHTML = [
+    `<span class="pill ${s.compressor ? 'cool' : ''}">Compressore ${s.compressor ? 'ON' : 'OFF'}</span>`,
+    `<span class="pill ${s.sensor_fault ? 'err' : ''}">${esc(REASONS[s.reason] || s.reason)}${wait}</span>`,
+    s.alarm ? '<span class="pill err">Temperatura alta</span>' : '',
+  ].join('');
+  $('enabledBtn').textContent = s.enabled ? 'Spegni termostato' : 'Accendi termostato';
+  $('lightBtn').textContent = s.light ? 'Luce: accesa' : 'Luce: spenta';
+  const w = s.wifi;
+  $('conn').textContent = w.connected ? `${w.ssid} ${w.rssi} dBm` + (s.mqtt ? ' · MQTT' : '') : (w.ap ? 'access point' : 'offline');
+  $('fw').textContent = `Versione ${s.fw} · acceso da ${Math.floor(s.uptime_s / 3600)} h · errori sensore ${s.sensor_errors}`;
+  const f = $('thermoForm');
+  for (const k of ['diff_on', 'diff_off', 'min_off_s', 'min_on_s', 'max_on_s', 'alarm_delta', 'alarm_delay_s']) {
+    if (document.activeElement !== f[k]) f[k].value = s[k];
+  }
+}
+
+async function refresh() {
+  try { render(await api('/api/status')); } catch (e) { msg(`Non raggiungibile: ${e.message}`, true); }
+}
+
+async function send(cmd, done = 'Fatto') {
+  try { render(await post('/api/set', cmd)); msg(done); } catch (e) { msg(e.message, true); }
+}
+
+$('spDown').onclick = () => st && send({ setpoint: Math.max(st.setpoint_min, st.setpoint - 0.5) });
+$('spUp').onclick = () => st && send({ setpoint: Math.min(st.setpoint_max, st.setpoint + 0.5) });
+$('enabledBtn').onclick = () => {
+  if (!st) return;
+  if (st.enabled && !confirm('Spegnere il termostato? Il compressore resterà fermo.')) return;
+  send({ enabled: !st.enabled });
+};
+$('lightBtn').onclick = () => st && send({ light: !st.light });
+$('thermoForm').onsubmit = e => {
+  e.preventDefault();
+  const cmd = {};
+  for (const el of e.target.elements) if (el.name && el.value !== '') cmd[el.name] = Number(el.value);
+  send(cmd, 'Termostato salvato (valori riportati nei limiti di sicurezza)');
+};
+
+/* Configurazione */
+function netFields(n, i) {
+  return `<fieldset><legend>Rete ${i + 1}</legend><div class="grid">
+    <label>SSID<input data-net="${i}" name="ssid" value="${esc(n.ssid)}"></label>
+    <label>Password<input data-net="${i}" name="password" type="password" autocomplete="new-password" placeholder="${n.has_password ? 'invariata' : ''}"></label>
+    <label>IP statico<input data-net="${i}" name="static_ip" value="${esc(n.static_ip)}" placeholder="DHCP"></label>
+    <label>Gateway<input data-net="${i}" name="gateway" value="${esc(n.gateway)}"></label>
+    <label>Netmask<input data-net="${i}" name="netmask" value="${esc(n.netmask)}" placeholder="255.255.255.0"></label>
+    <label>DNS<input data-net="${i}" name="dns" value="${esc(n.dns)}"></label>
+  </div></fieldset>`;
+}
+
+async function loadConfig() {
+  const c = await api('/api/config');
+  const f = $('cfgForm');
+  f.name.value = c.name;
+  $('nets').innerHTML = c.wifi.map(netFields).join('');
+  f.mqtt_enabled.checked = c.mqtt.enabled;
+  f.mqtt_uri.value = c.mqtt.uri;
+  f.mqtt_username.value = c.mqtt.username;
+  f.mqtt_topic.value = c.mqtt.topic;
+  f.mqtt_password.placeholder = c.mqtt.has_password ? 'invariata' : '';
+}
+
+$('cfgForm').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target;
+  const wifi = [0, 1, 2, 3].map(i => {
+    const n = {};
+    f.querySelectorAll(`[data-net="${i}"]`).forEach(el => {
+      if (el.name !== 'password' || el.value !== '') n[el.name] = el.value.trim();
+    });
+    return n;
+  });
+  const cfg = { name: f.name.value.trim(), wifi,
+    mqtt: { enabled: f.mqtt_enabled.checked, uri: f.mqtt_uri.value.trim(), username: f.mqtt_username.value, topic: f.mqtt_topic.value.trim() } };
+  if (f.mqtt_password.value) cfg.mqtt.password = f.mqtt_password.value;
+  if (f.web_password.value) cfg.web_password = f.web_password.value;
+  if (f.ap_password.value) {
+    if (f.ap_password.value.length < 8) { alert('La password dell\'access point deve avere almeno 8 caratteri'); return; }
+    cfg.ap_password = f.ap_password.value;
+  }
+  if (!confirm('Salvare e riavviare? Il compressore resterà fermo per il tempo minimo di sicurezza.')) return;
+  try { const r = await post('/api/config', cfg); msg(r.message); } catch (err) { msg(err.message, true); }
+};
+
+$('scanBtn').onclick = async () => {
+  $('scan').textContent = 'Ricerca...';
+  try {
+    const list = await api('/api/wifi/scan');
+    $('scan').innerHTML = list.map(n => `${esc(n.ssid)} (${n.rssi} dBm${n.open ? ', aperta' : ''})`).join('<br>') || 'Nessuna rete';
+  } catch (e) { $('scan').textContent = e.message; }
+};
+
+$('otaBtn').onclick = async () => {
+  const file = $('fwFile').files[0];
+  if (!file) return;
+  if (!confirm(`Caricare ${file.name}? Il frigo si riavvierà.`)) return;
+  msg('Caricamento firmware...');
+  try { const r = await api('/api/ota', { method: 'POST', body: file }); msg(r.message); }
+  catch (e) { msg(`Aggiornamento fallito: ${e.message}`, true); }
+};
+$('rebootBtn').onclick = async () => {
+  if (!confirm('Riavviare il frigo?')) return;
+  try { await post('/api/reboot', {}); msg('Riavvio in corso'); } catch (e) { msg(e.message, true); }
+};
+
+refresh();
+loadConfig().catch(() => {});
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

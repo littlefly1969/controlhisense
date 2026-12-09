@@ -28,6 +28,7 @@ from aeh_lan_control import (
     status_all,
 )
 from app_config import load_config
+import fridge_control
 
 
 ROOT = Path(__file__).resolve().parent
@@ -36,6 +37,7 @@ TIMERS_FILE = ROOT / "timers.json"
 APP_CONFIG = load_config()
 
 POLL_INTERVAL_SECONDS = 5 * 60
+FRIDGE_POLL_INTERVAL_SECONDS = 30
 TIME_SYNC_INTERVAL_SECONDS = 60 * 60
 SCHEDULER_TICK_SECONDS = 20
 SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
@@ -45,10 +47,19 @@ TIMER_RETRY_SECONDS = 60
 AC_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
 TIMER_LOCK = threading.Lock()
+FRIDGE_LOCK = threading.Lock()
+
+FRIDGES = APP_CONFIG["fridges"]
+FRIDGE_PUBLIC_KEYS = ("id", "name", "location", "transport")
+FRIDGE_HUB: fridge_control.FridgeHub | None = None   # creato in main()
 
 APP_STATE = {
     "devices": [{**device, "status": None} for device in DEVICES],
     "commands": available_command_groups(),
+    "fridges": [
+        {**{k: f[k] for k in FRIDGE_PUBLIC_KEYS}, "status": None} for f in FRIDGES
+    ],
+    "last_fridge_poll": None,
     "last_poll": None,
     "last_time_sync": None,
     "last_timer_run": None,
@@ -223,6 +234,34 @@ def update_cached_fields(host: str, fields: dict) -> None:
                 },
             }
             break
+
+
+def store_fridge_status(results: dict[str, dict]) -> None:
+    with STATE_LOCK:
+        for index, fridge in enumerate(APP_STATE["fridges"]):
+            if fridge["id"] in results:
+                APP_STATE["fridges"][index] = {**fridge, "status": results[fridge["id"]]}
+        APP_STATE["last_fridge_poll"] = now_iso()
+
+
+def poll_fridges(ids: list[str] | None = None) -> None:
+    if FRIDGE_HUB is None:
+        return
+    with FRIDGE_LOCK:
+        store_fridge_status(FRIDGE_HUB.status_all(ids))
+
+
+def fridge_command(payload: dict) -> dict:
+    if FRIDGE_HUB is None:
+        raise RuntimeError("nessun frigo configurato")
+    fridge_id = str(payload.get("id", ""))
+    with FRIDGE_LOCK:
+        result = FRIDGE_HUB.command(fridge_id, payload.get("command"))
+    if "status" in result:
+        store_fridge_status({fridge_id: result["status"]})
+    with STATE_LOCK:
+        APP_STATE["last_action"] = f"frigo {fridge_id}: {json.dumps(payload.get('command'))}"
+    return result
 
 
 def poll_all_devices(reason: str = "poll") -> list[dict]:
@@ -451,6 +490,16 @@ def scheduler_loop() -> None:
         time.sleep(SCHEDULER_TICK_SECONDS)
 
 
+def fridge_loop() -> None:
+    """Polling frigo separato dai condizionatori: non lo rallentano."""
+    while True:
+        try:
+            poll_fridges()
+        except Exception as exc:
+            print(f"Polling frigo fallito: {exc}", flush=True)
+        time.sleep(FRIDGE_POLL_INTERVAL_SECONDS)
+
+
 def password_hash(password: str) -> str:
     return hashlib.sha256(password.encode()).hexdigest()
 
@@ -489,7 +538,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             if not self.require_auth(send_body=False):
                 return
-            if path in {"/api/session", "/api/devices", "/api/status", "/api/timers"}:
+            if path in {"/api/session", "/api/devices", "/api/status", "/api/timers", "/api/fridges"}:
                 self.reply_json({}, send_body=False)
                 return
             self.send_error(404)
@@ -554,6 +603,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/timers":
             self.reply_json(load_timers())
             return
+        if path == "/api/fridges":
+            query = parse_qs(urlparse(self.path).query)
+            if query.get("refresh", ["0"])[0] in ("1", "true", "yes"):
+                fridge_id = query.get("id", [""])[0]
+                poll_fridges([fridge_id] if fridge_id else None)
+            self.reply_json(state_snapshot()["fridges"])
+            return
         if path == "/api/scan":
             report = discover("192.168.1.0/24", DEFAULT_PORTS, include_vendors=True)
             report["wifi"] = wifi_scan()
@@ -582,6 +638,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply_json(body)
                 finally:
                     set_busy(False)
+                return
+            if path == "/api/fridge-command":
+                self.reply_json(fridge_command(payload))
                 return
             if path == "/api/sync-time":
                 self.reply_json(sync_time_all("manual-time-sync"))
@@ -694,6 +753,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    global FRIDGE_HUB
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
@@ -718,6 +778,9 @@ def main() -> int:
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     scheduler = threading.Thread(target=scheduler_loop, daemon=True)
     scheduler.start()
+    if FRIDGES:
+        FRIDGE_HUB = fridge_control.FridgeHub(FRIDGES, APP_CONFIG.get("mqtt"))
+        threading.Thread(target=fridge_loop, daemon=True).start()
     print(f"http://{args.host}:{args.port}")
     httpd.serve_forever()
     return 0
