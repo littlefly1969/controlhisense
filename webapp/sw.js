@@ -1,6 +1,6 @@
 // Network-first: dopo un aggiornamento del server la webapp nuova arriva
 // subito; la cache serve solo quando il server non e' raggiungibile.
-const CACHE_NAME = 'condizionatori-v9';
+const CACHE_NAME = 'condizionatori-v10';
 const ASSETS = ['/', '/styles.css', '/app.js', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', event => {
