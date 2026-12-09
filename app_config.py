@@ -47,6 +47,21 @@ DEFAULT_CONFIG = {
         "session_secret": "",
     },
     "devices": DEFAULT_DEVICES,
+    # Shelly in LAN: vedi shelly_control.py. Nomi e funzioni si impostano
+    # dalla webapp e finiscono in shelly.json, non qui.
+    "shelly": {
+        "enabled": True,
+        "network": "192.168.1.0/24",
+        "hosts": [],
+        "username": "admin",
+        "password": "",
+        "poll_seconds": 30,
+    },
+    # Lookup del produttore dai MAC durante la scansione: invia i MAC a un
+    # servizio esterno (api.macvendors.com), quindi e' spento di default.
+    "scan": {
+        "vendor_lookup": False,
+    },
     "fridges": [],
     "mqtt": {},
 }

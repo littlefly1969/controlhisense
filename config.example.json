@@ -3,6 +3,12 @@
     "password": "cambia-questa-password",
     "session_secret": "cambia-questa-stringa-casuale-lunga"
   },
+  "shelly": {
+    "enabled": true,
+    "network": "192.168.1.0/24",
+    "password": "",
+    "poll_seconds": 30
+  },
   "devices": [
     {
       "name": "Clima soggiorno",
